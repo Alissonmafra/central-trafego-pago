@@ -1,0 +1,527 @@
+[
+ {
+  "id": "metaSchedules001",
+  "name": "Meta Ads Programação (datas e orçamento total)",
+  "active": true,
+  "settings": {
+   "executionOrder": "v1",
+   "saveDataSuccessExecution": "none"
+  },
+  "nodes": [
+   {
+    "parameters": {
+     "rule": {
+      "interval": [
+       {
+        "field": "cronExpression",
+        "expression": "40 * * * *"
+       }
+      ]
+     }
+    },
+    "type": "n8n-nodes-base.scheduleTrigger",
+    "typeVersion": 1.2,
+    "position": [
+     0,
+     0
+    ],
+    "id": "a_cada_hora",
+    "name": "A Cada Hora"
+   },
+   {
+    "parameters": {},
+    "type": "n8n-nodes-base.manualTrigger",
+    "typeVersion": 1,
+    "position": [
+     0,
+     160
+    ],
+    "id": "manual_trigger",
+    "name": "Manual Trigger"
+   },
+   {
+    "parameters": {
+     "operation": "executeQuery",
+     "query": "SELECT meta_account_id FROM ad_accounts WHERE is_managed AND is_queryable IS NOT FALSE;",
+     "options": {}
+    },
+    "type": "n8n-nodes-base.postgres",
+    "typeVersion": 2.6,
+    "position": [
+     220,
+     0
+    ],
+    "id": "contas",
+    "name": "Contas",
+    "credentials": {
+     "postgres": {
+      "id": "PzqW3Si2oa5ASVHV",
+      "name": "Postgres - meta_ads_bi"
+     }
+    }
+   },
+   {
+    "parameters": {
+     "url": "=https://graph.facebook.com/v21.0/act_{{ $json.meta_account_id }}/adsets",
+     "authentication": "genericCredentialType",
+     "genericAuthType": "httpQueryAuth",
+     "sendQuery": true,
+     "queryParameters": {
+      "parameters": [
+       {
+        "name": "fields",
+        "value": "id,name,campaign_id,optimization_goal,destination_type,status,effective_status,lifetime_budget,daily_budget,budget_remaining,start_time,end_time,account_id"
+       },
+       {
+        "name": "effective_status",
+        "value": "[\"ACTIVE\",\"PAUSED\",\"CAMPAIGN_PAUSED\",\"IN_PROCESS\",\"WITH_ISSUES\"]"
+       },
+       {
+        "name": "limit",
+        "value": "300"
+       }
+      ]
+     },
+     "options": {
+      "timeout": 90000,
+      "batching": {
+       "batch": {
+        "batchSize": 4,
+        "batchInterval": 500
+       }
+      },
+      "pagination": {
+       "pagination": {
+        "paginationMode": "responseContainsNextURL",
+        "nextURL": "={{ $response.body.paging && $response.body.paging.next }}",
+        "paginationCompleteWhen": "other",
+        "completeExpression": "={{ !$response.body.paging || !$response.body.paging.next }}",
+        "requestInterval": 250
+       }
+      }
+     }
+    },
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     440,
+     0
+    ],
+    "id": "conjuntos",
+    "name": "Conjuntos",
+    "credentials": {
+     "httpQueryAuth": {
+      "id": "RohCgYdpi4FCzwtU",
+      "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-05)"
+     }
+    },
+    "onError": "continueRegularOutput",
+    "alwaysOutputData": true
+   },
+   {
+    "parameters": {
+     "jsCode": "const F = [\"id\", \"name\", \"campaign_id\", \"optimization_goal\", \"destination_type\", \"status\", \"effective_status\", \"lifetime_budget\", \"daily_budget\", \"budget_remaining\", \"start_time\", \"end_time\", \"account_id\"];\nconst all = [];\nfor (const it of $('Conjuntos').all()) for (const r of (it.json.data || [])) all.push(Object.fromEntries(F.map((f) => [f, r[f] ?? null])));\nconst out = [];\nfor (let k = 0; k < all.length; k += 500) out.push({ json: { rows: JSON.stringify(all.slice(k, k + 500)) } });\nreturn out;"
+    },
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     660,
+     0
+    ],
+    "id": "linhas_conjuntos",
+    "name": "Linhas Conjuntos",
+    "alwaysOutputData": true
+   },
+   {
+    "parameters": {
+     "operation": "executeQuery",
+     "query": "WITH src AS (SELECT t.*, a.id AS acc, c.id AS camp FROM jsonb_to_recordset($1::jsonb) AS t(id text, name text, campaign_id text, optimization_goal text, destination_type text, status text, effective_status text, lifetime_budget numeric, daily_budget numeric, budget_remaining numeric, start_time timestamptz, end_time timestamptz, account_id text)\n  JOIN ad_accounts a ON a.meta_account_id = t.account_id JOIN campaigns c ON c.meta_campaign_id = t.campaign_id)\nINSERT INTO adsets AS x (ad_account_id, campaign_id, meta_adset_id, name, status, effective_status, lifetime_budget, daily_budget, budget_remaining, optimization_goal, destination_type, start_time, end_time, schedule_synced_at)\nSELECT acc, camp, id, name, status, effective_status, nullif(lifetime_budget, 0), daily_budget, budget_remaining, optimization_goal, destination_type, start_time, end_time, now() FROM src\nON CONFLICT (meta_adset_id) DO UPDATE SET name = EXCLUDED.name, campaign_id = EXCLUDED.campaign_id, status = EXCLUDED.status, effective_status = EXCLUDED.effective_status, lifetime_budget = EXCLUDED.lifetime_budget,\n  daily_budget = EXCLUDED.daily_budget, budget_remaining = EXCLUDED.budget_remaining, optimization_goal = coalesce(EXCLUDED.optimization_goal, x.optimization_goal), destination_type = coalesce(EXCLUDED.destination_type, x.destination_type),\n  start_time = EXCLUDED.start_time, end_time = EXCLUDED.end_time, schedule_synced_at = now(), updated_at = now();",
+     "options": {
+      "queryBatching": "independently",
+      "queryReplacement": "={{ [$json.rows || '[]'] }}"
+     }
+    },
+    "type": "n8n-nodes-base.postgres",
+    "typeVersion": 2.6,
+    "position": [
+     880,
+     0
+    ],
+    "id": "grava_conjuntos",
+    "name": "Grava Conjuntos",
+    "credentials": {
+     "postgres": {
+      "id": "PzqW3Si2oa5ASVHV",
+      "name": "Postgres - meta_ads_bi"
+     }
+    },
+    "alwaysOutputData": true
+   },
+   {
+    "parameters": {
+     "jsCode": "return $('Contas').all();"
+    },
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     1100,
+     0
+    ],
+    "id": "voltar_contas",
+    "name": "Voltar Contas"
+   },
+   {
+    "parameters": {
+     "url": "=https://graph.facebook.com/v21.0/act_{{ $json.meta_account_id }}/campaigns",
+     "authentication": "genericCredentialType",
+     "genericAuthType": "httpQueryAuth",
+     "sendQuery": true,
+     "queryParameters": {
+      "parameters": [
+       {
+        "name": "fields",
+        "value": "id,name,objective,status,effective_status,lifetime_budget,daily_budget,budget_remaining,start_time,stop_time,account_id"
+       },
+       {
+        "name": "effective_status",
+        "value": "[\"ACTIVE\",\"PAUSED\",\"IN_PROCESS\",\"WITH_ISSUES\"]"
+       },
+       {
+        "name": "limit",
+        "value": "300"
+       }
+      ]
+     },
+     "options": {
+      "timeout": 90000,
+      "batching": {
+       "batch": {
+        "batchSize": 4,
+        "batchInterval": 500
+       }
+      },
+      "pagination": {
+       "pagination": {
+        "paginationMode": "responseContainsNextURL",
+        "nextURL": "={{ $response.body.paging && $response.body.paging.next }}",
+        "paginationCompleteWhen": "other",
+        "completeExpression": "={{ !$response.body.paging || !$response.body.paging.next }}",
+        "requestInterval": 250
+       }
+      }
+     }
+    },
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     1320,
+     0
+    ],
+    "id": "campanhas",
+    "name": "Campanhas",
+    "credentials": {
+     "httpQueryAuth": {
+      "id": "RohCgYdpi4FCzwtU",
+      "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-05)"
+     }
+    },
+    "onError": "continueRegularOutput",
+    "alwaysOutputData": true
+   },
+   {
+    "parameters": {
+     "jsCode": "const F = [\"id\", \"name\", \"objective\", \"status\", \"effective_status\", \"lifetime_budget\", \"daily_budget\", \"budget_remaining\", \"start_time\", \"stop_time\", \"account_id\"];\nconst all = [];\nfor (const it of $('Campanhas').all()) for (const r of (it.json.data || [])) all.push(Object.fromEntries(F.map((f) => [f, r[f] ?? null])));\nconst out = [];\nfor (let k = 0; k < all.length; k += 500) out.push({ json: { rows: JSON.stringify(all.slice(k, k + 500)) } });\nreturn out;"
+    },
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     1540,
+     0
+    ],
+    "id": "linhas_campanhas",
+    "name": "Linhas Campanhas",
+    "alwaysOutputData": true
+   },
+   {
+    "parameters": {
+     "operation": "executeQuery",
+     "query": "WITH src AS (SELECT t.*, a.id AS acc FROM jsonb_to_recordset($1::jsonb) AS t(id text, name text, objective text, status text, lifetime_budget numeric, daily_budget numeric, budget_remaining numeric, start_time timestamptz, stop_time timestamptz, account_id text)\n  JOIN ad_accounts a ON a.meta_account_id = t.account_id)\nINSERT INTO campaigns AS x (ad_account_id, meta_campaign_id, name, objective, status, lifetime_budget, daily_budget, budget_remaining, start_time, stop_time, schedule_synced_at)\nSELECT acc, id, name, objective, status, nullif(lifetime_budget, 0), daily_budget, budget_remaining, start_time, stop_time, now() FROM src\nON CONFLICT (meta_campaign_id) DO UPDATE SET name = EXCLUDED.name, objective = coalesce(EXCLUDED.objective, x.objective), status = EXCLUDED.status, lifetime_budget = EXCLUDED.lifetime_budget,\n  daily_budget = EXCLUDED.daily_budget, budget_remaining = EXCLUDED.budget_remaining, start_time = EXCLUDED.start_time, stop_time = EXCLUDED.stop_time, schedule_synced_at = now(), updated_at = now();",
+     "options": {
+      "queryBatching": "independently",
+      "queryReplacement": "={{ [$json.rows || '[]'] }}"
+     }
+    },
+    "type": "n8n-nodes-base.postgres",
+    "typeVersion": 2.6,
+    "position": [
+     1760,
+     0
+    ],
+    "id": "grava_campanhas",
+    "name": "Grava Campanhas",
+    "credentials": {
+     "postgres": {
+      "id": "PzqW3Si2oa5ASVHV",
+      "name": "Postgres - meta_ads_bi"
+     }
+    },
+    "alwaysOutputData": true
+   },
+   {
+    "parameters": {
+     "jsCode": "return $('Contas').all();"
+    },
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     1980,
+     0
+    ],
+    "id": "voltar2",
+    "name": "Voltar Contas 2"
+   },
+   {
+    "parameters": {
+     "url": "=https://graph.facebook.com/v21.0/act_{{ $json.meta_account_id }}/ads",
+     "authentication": "genericCredentialType",
+     "genericAuthType": "httpQueryAuth",
+     "sendQuery": true,
+     "queryParameters": {
+      "parameters": [
+       {
+        "name": "fields",
+        "value": "id,name,adset_id,campaign_id,status,effective_status,account_id"
+       },
+       {
+        "name": "effective_status",
+        "value": "[\"ACTIVE\",\"IN_PROCESS\",\"WITH_ISSUES\",\"PENDING_REVIEW\",\"DISAPPROVED\",\"PREAPPROVED\",\"PENDING_BILLING_INFO\"]"
+       },
+       {
+        "name": "limit",
+        "value": "300"
+       }
+      ]
+     },
+     "options": {
+      "timeout": 90000,
+      "batching": {
+       "batch": {
+        "batchSize": 4,
+        "batchInterval": 500
+       }
+      },
+      "pagination": {
+       "pagination": {
+        "paginationMode": "responseContainsNextURL",
+        "nextURL": "={{ $response.body.paging && $response.body.paging.next }}",
+        "paginationCompleteWhen": "other",
+        "completeExpression": "={{ !$response.body.paging || !$response.body.paging.next }}",
+        "requestInterval": 250
+       }
+      }
+     }
+    },
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     2200,
+     0
+    ],
+    "id": "anuncios",
+    "name": "Anuncios",
+    "credentials": {
+     "httpQueryAuth": {
+      "id": "RohCgYdpi4FCzwtU",
+      "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-05)"
+     }
+    },
+    "onError": "continueRegularOutput",
+    "alwaysOutputData": true
+   },
+   {
+    "parameters": {
+     "jsCode": "const F = [\"id\", \"name\", \"adset_id\", \"campaign_id\", \"status\", \"effective_status\", \"account_id\"];\nconst all = [];\nfor (const it of $('Anuncios').all()) for (const r of (it.json.data || [])) all.push(Object.fromEntries(F.map((f) => [f, r[f] ?? null])));\nconst out = [];\nfor (let k = 0; k < all.length; k += 500) out.push({ json: { rows: JSON.stringify(all.slice(k, k + 500)) } });\nreturn out;"
+    },
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     2420,
+     0
+    ],
+    "id": "linhas_anuncios",
+    "name": "Linhas Anuncios",
+    "alwaysOutputData": true
+   },
+   {
+    "parameters": {
+     "operation": "executeQuery",
+     "query": "WITH src AS (SELECT t.*, a.id AS acc, c.id AS camp, s.id AS conj FROM jsonb_to_recordset($1::jsonb) AS t(id text, name text, adset_id text, campaign_id text, status text, effective_status text, account_id text)\n  JOIN ad_accounts a ON a.meta_account_id = t.account_id JOIN adsets s ON s.meta_adset_id = t.adset_id JOIN campaigns c ON c.meta_campaign_id = t.campaign_id)\nINSERT INTO ads AS x (ad_account_id, campaign_id, adset_id, meta_ad_id, name, status, effective_status, live_synced_at)\nSELECT acc, camp, conj, id, name, status, effective_status, now() FROM src\nON CONFLICT (meta_ad_id) DO UPDATE SET name = EXCLUDED.name, adset_id = EXCLUDED.adset_id, campaign_id = EXCLUDED.campaign_id, status = EXCLUDED.status, effective_status = EXCLUDED.effective_status, live_synced_at = now(), updated_at = now();",
+     "options": {
+      "queryBatching": "independently",
+      "queryReplacement": "={{ [$json.rows || '[]'] }}"
+     }
+    },
+    "type": "n8n-nodes-base.postgres",
+    "typeVersion": 2.6,
+    "position": [
+     2640,
+     0
+    ],
+    "id": "grava_anuncios",
+    "name": "Grava Anuncios",
+    "credentials": {
+     "postgres": {
+      "id": "PzqW3Si2oa5ASVHV",
+      "name": "Postgres - meta_ads_bi"
+     }
+    },
+    "alwaysOutputData": true
+   }
+  ],
+  "connections": {
+   "A Cada Hora": {
+    "main": [
+     [
+      {
+       "node": "Contas",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Manual Trigger": {
+    "main": [
+     [
+      {
+       "node": "Contas",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Contas": {
+    "main": [
+     [
+      {
+       "node": "Campanhas",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Conjuntos": {
+    "main": [
+     [
+      {
+       "node": "Linhas Conjuntos",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Linhas Conjuntos": {
+    "main": [
+     [
+      {
+       "node": "Grava Conjuntos",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Voltar Contas": {
+    "main": [
+     [
+      {
+       "node": "Conjuntos",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Campanhas": {
+    "main": [
+     [
+      {
+       "node": "Linhas Campanhas",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Linhas Campanhas": {
+    "main": [
+     [
+      {
+       "node": "Grava Campanhas",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Grava Campanhas": {
+    "main": [
+     [
+      {
+       "node": "Voltar Contas",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Grava Conjuntos": {
+    "main": [
+     [
+      {
+       "node": "Voltar Contas 2",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Voltar Contas 2": {
+    "main": [
+     [
+      {
+       "node": "Anuncios",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Anuncios": {
+    "main": [
+     [
+      {
+       "node": "Linhas Anuncios",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Linhas Anuncios": {
+    "main": [
+     [
+      {
+       "node": "Grava Anuncios",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   }
+  }
+ }
+]

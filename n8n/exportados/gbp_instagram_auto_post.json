@@ -1,0 +1,495 @@
+{
+ "id": "gbpInstagramAutoPost01",
+ "name": "GBP Instagram Auto Post",
+ "active": true,
+ "nodes": [
+  {
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "cronExpression",
+       "expression": "0 9 * * 1-5"
+      }
+     ]
+    }
+   },
+   "id": "ap-schedule",
+   "name": "Weekly Schedule",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    150
+   ]
+  },
+  {
+   "parameters": {},
+   "id": "ap-manual",
+   "name": "Manual Trigger",
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    300
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "-- regra em sql/gbp_ai_auto_post.sql (v_gbp_instagram_candidate)\nSELECT gmb_location_id, instagram_post_id, meta_media_id, caption, latitude, longitude FROM v_gbp_instagram_candidate WHERE NOT postou_na_semana;",
+    "options": {}
+   },
+   "id": "ap-find",
+   "name": "Find Candidates",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    220,
+    220
+   ],
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "=https://graph.facebook.com/v21.0/{{ $json.meta_media_id }}",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "fields",
+       "value": "media_url,media_type,caption,children{media_url,media_type}"
+      }
+     ]
+    },
+    "options": {}
+   },
+   "onError": "continueRegularOutput",
+   "id": "ap-refresh-url",
+   "name": "Refresh Media URL",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    440,
+    220
+   ],
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "={{ $json.children ? (($json.children.data.find((c) => c.media_type === 'IMAGE') || {}).media_url || '') : $json.media_url }}",
+    "options": {
+     "response": {
+      "response": {
+       "responseFormat": "file"
+      }
+     },
+     "timeout": 20000
+    }
+   },
+   "onError": "continueRegularOutput",
+   "id": "ap-download",
+   "name": "Download Media",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    660,
+    220
+   ]
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForEachItem",
+    "jsCode": "// Geotag sem abrir a foto: o segmento EXIF entra logo depois do início do JPEG e o restante do\n// base64 é reaproveitado. (A versão anterior copiava a foto byte a byte no sandbox, travava o n8n\n// inteiro e ainda usava a foto do primeiro cliente em todos.)\nfunction dms(decimal) {\n  const a = Math.abs(decimal);\n  const d = Math.floor(a);\n  const mf = (a - d) * 60;\n  const m = Math.floor(mf);\n  return [[d, 1], [m, 1], [Math.round((mf - m) * 60 * 10000), 10000]];\n}\nconst u16 = (v) => [(v >> 8) & 255, v & 255];\nconst u32 = (v) => [Math.floor(v / 16777216) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255];\nfunction gpsSegment(lat, lng) {\n  const entry = (tag, type, count, val) => [].concat(u16(tag), u16(type), u32(count), val);\n  let tiff = [0x4d, 0x4d, 0, 0x2a].concat(u32(8),\n    u16(1), entry(0x8825, 4, 1, u32(26)), u32(0),\n    u16(4),\n    entry(1, 2, 2, [lat < 0 ? 83 : 78, 0, 0, 0]), entry(2, 5, 3, u32(80)),\n    entry(3, 2, 2, [lng < 0 ? 87 : 69, 0, 0, 0]), entry(4, 5, 3, u32(104)),\n    u32(0));\n  for (const p of dms(lat).concat(dms(lng))) tiff = tiff.concat(u32(p[0]), u32(p[1]));\n  const payload = [0x45, 0x78, 0x69, 0x66, 0, 0].concat(tiff);\n  return [0xff, 0xe1].concat(u16(payload.length + 2), payload);\n}\nfunction b64encode(bytes) { // tamanho sempre múltiplo de 3\n  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';\n  let s = '';\n  for (let i = 0; i < bytes.length; i += 3) {\n    const n = bytes[i] * 65536 + bytes[i + 1] * 256 + bytes[i + 2];\n    s += A[(n >> 18) & 63] + A[(n >> 12) & 63] + A[(n >> 6) & 63] + A[n & 63];\n  }\n  return s;\n}\nfunction addGps(b64, lat, lng) {\n  if (b64.slice(0, 4) !== '/9j/') throw new Error('imagem não é JPEG');\n  const seg = gpsSegment(lat, lng);\n  // início (2 bytes) + EXIF + comentário de enchimento + 1 byte (FF do próximo segmento) = múltiplo de 3\n  const pad = (3 - ((2 + seg.length + 4 + 1) % 3)) % 3;\n  const com = [0xff, 0xfe].concat(u16(2 + pad));\n  for (let i = 0; i < pad; i++) com.push(0x20);\n  return b64encode([0xff, 0xd8].concat(seg, com, [0xff])) + b64.slice(4);\n}\n\nconst row = $('Find Candidates').item.json;\nconst bin = $input.item.binary && $input.item.binary.data;\nif (!bin || !bin.data) throw new Error('download da imagem falhou para o post ' + (row && row.instagram_post_id));\nlet b64 = bin.data;\n// legenda ao vivo do Instagram: o cliente pode ter corrigido depois da sincronização\nconst live = ($('Refresh Media URL').item.json || {}).caption;\nconst lat = row.latitude == null ? NaN : Number(row.latitude);\nconst lng = row.longitude == null ? NaN : Number(row.longitude);\nif (!isNaN(lat) && !isNaN(lng)) b64 = addGps(b64, lat, lng);\nconst key = 'instagram-auto/' + row.gmb_location_id + '-' + row.meta_media_id + '-' + Date.now() + '.jpg';\nreturn { json: { gmb_location_id: row.gmb_location_id, instagram_post_id: row.instagram_post_id, caption: live || row.caption || '', key }, binary: { data: { data: b64, mimeType: 'image/jpeg', fileType: 'image', fileExtension: 'jpg', fileName: key.split('/').pop() } } };\n"
+   },
+   "onError": "continueRegularOutput",
+   "id": "ap-prepare",
+   "name": "Prepare File",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    880,
+    220
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "upload",
+    "bucketName": "gbp-posts",
+    "fileName": "={{ $json.key }}",
+    "binaryData": true,
+    "binaryPropertyName": "data"
+   },
+   "onError": "continueRegularOutput",
+   "id": "ap-s3",
+   "name": "Upload To Bucket",
+   "type": "n8n-nodes-base.s3",
+   "typeVersion": 1,
+   "position": [
+    1100,
+    220
+   ],
+   "credentials": {
+    "s3": {
+     "id": "minioGbpPosts01",
+     "name": "MinIO GBP Posts"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "INSERT INTO gbp_ai_jobs (gmb_location_id, job_type, payload)\nVALUES ($1, 'instagram_caption_seo', jsonb_build_object('post_type','novidade','caption',$2::text))\nRETURNING id AS ai_job_id;",
+    "options": {
+     "queryReplacement": "={{ [$('Prepare File').item.json.gmb_location_id, $('Prepare File').item.json.caption] }}",
+     "queryBatching": "independently"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "id": "ap-insert-job",
+   "name": "Insert AI Job",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    1320,
+    220
+   ],
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "amount": 15,
+    "unit": "minutes"
+   },
+   "id": "ap-wait",
+   "name": "Wait For AI",
+   "type": "n8n-nodes-base.wait",
+   "typeVersion": 1.1,
+   "position": [
+    1540,
+    220
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT status, result FROM gbp_ai_jobs WHERE id = $1;",
+    "options": {
+     "queryReplacement": "={{ [$json.ai_job_id] }}",
+     "queryBatching": "independently"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "id": "ap-poll",
+   "name": "Poll AI Result",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    1760,
+    220
+   ],
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "strict"
+     },
+     "conditions": [
+      {
+       "id": "ai-done",
+       "leftValue": "={{ $json.status }}",
+       "rightValue": "done",
+       "operator": {
+        "type": "string",
+        "operation": "equals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "id": "ap-if-done",
+   "name": "AI Done?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    1980,
+    220
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "INSERT INTO gbp_actions (gmb_location_id, action_type, payload)\nVALUES ($1, 'local_post_create', jsonb_build_object('post_type','novidade','summary',$2::text,'image_url',$3::text))\nRETURNING id AS gbp_action_id;",
+    "options": {
+     "queryReplacement": "={{ [$('Prepare File').item.json.gmb_location_id, $json.result.text, 'https://stres.example.com/gbp-posts/' + $('Prepare File').item.json.key] }}",
+     "queryBatching": "independently"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "id": "ap-create-action",
+   "name": "Create GBP Post Action",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    2200,
+    160
+   ],
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "INSERT INTO gbp_instagram_auto_posts (gmb_location_id, instagram_post_id, gbp_action_id) VALUES ($1, $2, $3);",
+    "options": {
+     "queryReplacement": "={{ [$('Prepare File').item.json.gmb_location_id, $('Prepare File').item.json.instagram_post_id, $json.gbp_action_id] }}",
+     "queryBatching": "independently"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "id": "ap-record",
+   "name": "Record Auto Post",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    2420,
+    160
+   ],
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const n = $('Create GBP Post Action').all().filter((i) => i.json && i.json.gbp_action_id).length;\nif (!n) return [];\nreturn [{ json: { mensagem: `📍 *Postagens do Google para aprovar*\\n\\n${n} postagem(ns) automática(s) pronta(s) para revisão. Nada é publicado sem aprovação.\\n\\nhttps://ads.example.com/gbp/aprovar-postagens` } }];"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    2640,
+    160
+   ],
+   "id": "aviso_texto",
+   "name": "Montar Aviso"
+  },
+  {
+   "parameters": {
+    "resource": "messages-api",
+    "instanceName": "Agencia",
+    "remoteJid": "5500000000000@s.whatsapp.net",
+    "messageText": "={{ $json.mensagem }}",
+    "options_message": {}
+   },
+   "type": "n8n-nodes-evolution-api.evolutionApi",
+   "typeVersion": 1,
+   "position": [
+    2860,
+    160
+   ],
+   "id": "aviso_envio",
+   "name": "Avisar no WhatsApp",
+   "onError": "continueRegularOutput",
+   "credentials": {
+    "evolutionApi": {
+     "id": "N7mmzP2sS871dsYE",
+     "name": "Evo Sua Agência"
+    }
+   }
+  }
+ ],
+ "connections": {
+  "Weekly Schedule": {
+   "main": [
+    [
+     {
+      "node": "Find Candidates",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Manual Trigger": {
+   "main": [
+    [
+     {
+      "node": "Find Candidates",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Find Candidates": {
+   "main": [
+    [
+     {
+      "node": "Refresh Media URL",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Refresh Media URL": {
+   "main": [
+    [
+     {
+      "node": "Download Media",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Download Media": {
+   "main": [
+    [
+     {
+      "node": "Prepare File",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Prepare File": {
+   "main": [
+    [
+     {
+      "node": "Upload To Bucket",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Upload To Bucket": {
+   "main": [
+    [
+     {
+      "node": "Insert AI Job",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Insert AI Job": {
+   "main": [
+    [
+     {
+      "node": "Wait For AI",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Wait For AI": {
+   "main": [
+    [
+     {
+      "node": "Poll AI Result",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Poll AI Result": {
+   "main": [
+    [
+     {
+      "node": "AI Done?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "AI Done?": {
+   "main": [
+    [
+     {
+      "node": "Create GBP Post Action",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    []
+   ]
+  },
+  "Create GBP Post Action": {
+   "main": [
+    [
+     {
+      "node": "Record Auto Post",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Record Auto Post": {
+   "main": [
+    [
+     {
+      "node": "Montar Aviso",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Montar Aviso": {
+   "main": [
+    [
+     {
+      "node": "Avisar no WhatsApp",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {}
+}

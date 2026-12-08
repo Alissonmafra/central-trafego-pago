@@ -1,0 +1,252 @@
+{
+ "id": "5v10zyRrm58TkbGp",
+ "name": "WhatsApp Report Scheduler",
+ "active": true,
+ "nodes": [
+  {
+   "parameters": {},
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    200,
+    300
+   ],
+   "id": "trigger_manual",
+   "name": "Manual Trigger"
+  },
+  {
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "cronExpression",
+       "expression": "*/10 * * * *"
+      }
+     ]
+    }
+   },
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    200,
+    440
+   ],
+   "id": "trigger_schedule",
+   "name": "A Cada 10 Min"
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "SELECT id, report_client_id, ad_account_ids, evolution_instance_name, destination_type, destination_id, destination_name, frequency, weekday, send_time::text AS send_time, timezone, report_format, include_ai_analysis, compare_previous_period, include_campaigns, include_adsets, next_run_at\nFROM whatsapp_report_automations WHERE is_active;",
+    "options": {}
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    420,
+    370
+   ],
+   "id": "get_active_automations",
+   "name": "Busca Automações Ativas",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "// Decide, pra cada automação ativa, se: (a) ainda não tem next_run_at calculado (acabou de ser\n// criada/ativada) — só calcula e agenda, NUNCA envia nesse primeiro tick (seção 78); (b) está\n// vencida (next_run_at <= agora) — envia e reagenda; (c) não está vencida ainda — ignora.\n\nfunction getTzOffsetMinutes(timeZone, date) {\n  const dtf = new Intl.DateTimeFormat('en-US', {\n    timeZone, hour12: false,\n    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',\n  })\n  const parts = dtf.formatToParts(date).reduce((acc, p) => { acc[p.type] = p.value; return acc }, {})\n  const asUTC = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second)\n  return (asUTC - date.getTime()) / 60000\n}\n\nfunction computeNextRun(frequency, weekday, sendTime, timezone, fromDate) {\n  const [hh, mm] = sendTime.split(':').map(Number)\n  let d = new Date(fromDate.getTime())\n  for (let i = 0; i < 60; i++) {\n    const offsetMin = getTzOffsetMinutes(timezone, d)\n    const local = new Date(d.getTime() + offsetMin * 60000)\n    const localWeekday = local.getUTCDay()\n    const candidateLocalMidnightUTC = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(), hh, mm, 0)\n    const candidateUtc = new Date(candidateLocalMidnightUTC - offsetMin * 60000)\n    const weekdayOk = frequency === 'daily' || localWeekday === weekday\n    if (weekdayOk && candidateUtc.getTime() > fromDate.getTime()) return candidateUtc\n    d = new Date(d.getTime() + 86400000)\n  }\n  return null\n}\n\nfunction computePeriod(frequency, timezone, runAt) {\n  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' })\n  const runDate = new Date(fmt.format(runAt) + 'T00:00:00Z')\n  const yesterday = new Date(runDate); yesterday.setUTCDate(yesterday.getUTCDate() - 1)\n  const toIso = (d) => d.toISOString().slice(0, 10)\n  if (frequency === 'daily') return { period_start: toIso(yesterday), period_end: toIso(yesterday) }\n  const weekStart = new Date(yesterday); weekStart.setUTCDate(weekStart.getUTCDate() - 6)\n  return { period_start: toIso(weekStart), period_end: toIso(yesterday) }\n}\n\nconst now = new Date()\nconst out = []\nfor (const item of $input.all()) {\n  const a = item.json\n  if (a.frequency === 'manual') continue // manual nunca dispara sozinho\n\n  if (!a.next_run_at) {\n    const next = computeNextRun(a.frequency, a.weekday, a.send_time, a.timezone, now)\n    out.push({ json: { action: 'seed', automation_id: a.id, next_run_at: next ? next.toISOString() : null } })\n    continue\n  }\n\n  const nextRunAt = new Date(a.next_run_at)\n  if (nextRunAt.getTime() > now.getTime()) continue // ainda não venceu\n\n  const period = computePeriod(a.frequency, a.timezone, nextRunAt)\n  const nextAfter = computeNextRun(a.frequency, a.weekday, a.send_time, a.timezone, now)\n  out.push({\n    json: {\n      action: 'send',\n      automation_id: a.id,\n      next_run_at: nextAfter ? nextAfter.toISOString() : null,\n      payload: {\n        automation_id: a.id,\n        report_client_id: a.report_client_id,\n        ad_account_ids: a.ad_account_ids,\n        period_start: period.period_start,\n        period_end: period.period_end,\n        evolution_instance_name: a.evolution_instance_name,\n        destination_type: a.destination_type,\n        destination_id: a.destination_id,\n        destination_name: a.destination_name,\n        report_format: a.report_format,\n        include_ai_analysis: a.include_ai_analysis,\n        compare_previous_period: a.compare_previous_period,\n        include_campaigns: a.include_campaigns,\n        include_adsets: a.include_adsets,\n        is_test: false,\n      },\n    },\n  })\n}\nreturn out\n"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    640,
+    370
+   ],
+   "id": "decide_actions",
+   "name": "Decide Acao"
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "strict",
+      "version": 2
+     },
+     "conditions": [
+      {
+       "id": "c1",
+       "leftValue": "={{ $json.action }}",
+       "rightValue": "send",
+       "operator": {
+        "type": "string",
+        "operation": "equals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2.2,
+   "position": [
+    860,
+    370
+   ],
+   "id": "route_action",
+   "name": "E Envio"
+  },
+  {
+   "parameters": {
+    "method": "POST",
+    "url": "https://nnwb.example.com/webhook/whatsapp-report-send",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify($json.payload) }}",
+    "options": {
+     "timeout": 60000
+    }
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1080,
+    300
+   ],
+   "id": "call_send_workflow",
+   "name": "Chama WhatsApp Report Send"
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "UPDATE whatsapp_report_automations SET next_run_at = $2::timestamptz WHERE id = $1;",
+    "options": {
+     "queryReplacement": "={{ [$('Decide Acao').item.json.automation_id, $('Decide Acao').item.json.next_run_at] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1300,
+    300
+   ],
+   "id": "update_next_run_after_send",
+   "name": "Atualiza next_run_at pos-envio",
+   "onError": "continueRegularOutput",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "UPDATE whatsapp_report_automations SET next_run_at = $2::timestamptz WHERE id = $1;",
+    "options": {
+     "queryReplacement": "={{ [$json.automation_id, $json.next_run_at] }}",
+     "queryBatching": "independently"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1080,
+    460
+   ],
+   "id": "seed_next_run",
+   "name": "Agenda Primeira Execucao",
+   "onError": "continueRegularOutput",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  }
+ ],
+ "connections": {
+  "Manual Trigger": {
+   "main": [
+    [
+     {
+      "node": "Busca Automações Ativas",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "A Cada 10 Min": {
+   "main": [
+    [
+     {
+      "node": "Busca Automações Ativas",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Busca Automações Ativas": {
+   "main": [
+    [
+     {
+      "node": "Decide Acao",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Decide Acao": {
+   "main": [
+    [
+     {
+      "node": "E Envio",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "E Envio": {
+   "main": [
+    [
+     {
+      "node": "Chama WhatsApp Report Send",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Agenda Primeira Execucao",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Chama WhatsApp Report Send": {
+   "main": [
+    [
+     {
+      "node": "Atualiza next_run_at pos-envio",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

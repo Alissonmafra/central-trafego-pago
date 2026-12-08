@@ -1,0 +1,963 @@
+{
+ "id": "socialPostActionsRunner01",
+ "name": "Social Post Actions Runner",
+ "active": true,
+ "nodes": [
+  {
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "minutes",
+       "minutesInterval": 1
+      }
+     ]
+    }
+   },
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    0
+   ],
+   "id": "sched",
+   "name": "Every Minute"
+  },
+  {
+   "parameters": {},
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    200
+   ],
+   "id": "manual",
+   "name": "Manual Trigger"
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "WITH claimed AS (\n  UPDATE social_post_actions SET status = 'running'\n  WHERE id IN (SELECT id FROM social_post_actions WHERE status = 'pending' AND (scheduled_at IS NULL OR scheduled_at <= now()) ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED)\n  RETURNING id, network, content_type, caption, media_url, media_type, cover_url, instagram_account_id, facebook_page_id\n)\nSELECT c.*, ia.instagram_business_id\nFROM claimed c\nLEFT JOIN instagram_accounts ia ON ia.id = c.instagram_account_id;",
+    "options": {
+     "alwaysOutputData": true
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    260,
+    0
+   ],
+   "id": "claim_new",
+   "name": "Claim New",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const out = [];\nfor (const item of $input.all()) {\n  const a = item.json;\n  if (!a || !a.id) continue;\n  const GRAPH = 'https://graph.facebook.com/v21.0';\n  let url, body = {};\n  if (a.network === 'facebook') {\n    const pageId = a.facebook_page_id;\n    if (a.media_type === 'video') { url = `${GRAPH}/${pageId}/videos`; body = { file_url: a.media_url, description: a.caption || '' }; }\n    else { url = `${GRAPH}/${pageId}/photos`; body = { url: a.media_url, caption: a.caption || '', published: true }; }\n  } else {\n    const igId = a.instagram_business_id;\n    url = `${GRAPH}/${igId}/media`;\n    if (a.content_type === 'reels' || (a.content_type === 'feed' && a.media_type === 'video')) {\n      // O Instagram só aceita vídeo pela API como REELS (vídeo de feed também vira reel no feed)\n      body = { media_type: 'REELS', video_url: a.media_url, caption: a.caption || '', share_to_feed: true };\n      if (a.cover_url) body.cover_url = a.cover_url;\n    }\n    else if (a.content_type === 'stories') body = a.media_type === 'video' ? { media_type: 'STORIES', video_url: a.media_url } : { media_type: 'STORIES', image_url: a.media_url };\n    else body = { image_url: a.media_url, caption: a.caption || '' };\n  }\n  out.push({ json: { id: a.id, network: a.network, url, body, cover_url: a.cover_url || null, media_type: a.media_type } });\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    480,
+    0
+   ],
+   "id": "build_request",
+   "name": "Build Request"
+  },
+  {
+   "parameters": {
+    "url": "={{ $json.url }}",
+    "method": "POST",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "options": {
+     "timeout": 30000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    },
+    "jsonBody": "={{ JSON.stringify($json.body || {}) }}",
+    "sendBody": true,
+    "specifyBody": "json"
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    700,
+    0
+   ],
+   "id": "call_graph",
+   "name": "Call Graph",
+   "credentials": {
+    "httpQueryAuth": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const reqItems = $('Build Request').all();\nconst resp = $input.all();\nconst out = [];\nfor (let i = 0; i < resp.length; i++) {\n  const id = reqItems[i].json.id;\n  const network = reqItems[i].json.network;\n  const status = resp[i].json.statusCode;\n  const ok = status >= 200 && status < 300;\n  const body = resp[i].json.body || {};\n  const errMsg = ok ? null : (body.error ? JSON.stringify(body.error).slice(0, 500) : `HTTP ${status}`);\n  if (network === 'facebook') out.push({ json: { id, status: ok ? 'done' : 'error', meta_creation_id: null, meta_media_id: ok ? body.id : null, error: errMsg } });\n  else out.push({ json: { id, status: ok ? 'running' : 'error', meta_creation_id: ok ? body.id : null, meta_media_id: null, error: errMsg } });\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    920,
+    0
+   ],
+   "id": "build_result",
+   "name": "Build Result"
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "UPDATE social_post_actions SET status = $2, meta_creation_id = $3, meta_media_id = $4, error = $5,\n  executed_at = CASE WHEN $2 IN ('done','error') THEN now() ELSE executed_at END\nWHERE id = $1;",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$json.id, $json.status, $json.meta_creation_id, $json.meta_media_id, $json.error] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    1140,
+    0
+   ],
+   "id": "save_result",
+   "name": "Save Result",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT spa.id, spa.meta_creation_id, ia.instagram_business_id\nFROM social_post_actions spa\nJOIN instagram_accounts ia ON ia.id = spa.instagram_account_id\nWHERE spa.status = 'running' AND spa.network = 'instagram' AND spa.meta_creation_id IS NOT NULL AND spa.meta_media_id IS NULL\nORDER BY spa.id LIMIT 20;",
+    "options": {
+     "alwaysOutputData": true
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    260,
+    320
+   ],
+   "id": "claim_processing",
+   "name": "Claim Processing",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const out = [];\nfor (const item of $input.all()) {\n  const r = item.json;\n  if (!r || !r.id) continue;\n  out.push({ json: { id: r.id, instagram_business_id: r.instagram_business_id, creation_id: r.meta_creation_id, url: `https://graph.facebook.com/v21.0/${r.meta_creation_id}?fields=status_code,status` } });\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    480,
+    320
+   ],
+   "id": "build_status_request",
+   "name": "Build Status Request"
+  },
+  {
+   "parameters": {
+    "url": "={{ $json.url }}",
+    "method": "GET",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "options": {
+     "timeout": 30000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    }
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    700,
+    320
+   ],
+   "id": "check_status",
+   "name": "Check Status",
+   "credentials": {
+    "httpQueryAuth": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const reqItems = $('Build Status Request').all();\nconst resp = $input.all();\nconst out = [];\nfor (let i = 0; i < resp.length; i++) {\n  const r = reqItems[i].json;\n  const status = resp[i].json.statusCode;\n  const body = resp[i].json.body || {};\n  const ok = status >= 200 && status < 300;\n  let action = 'wait', errMsg = null;\n  if (!ok) { action = 'error'; errMsg = body.error ? JSON.stringify(body.error).slice(0, 500) : `HTTP ${status}`; }\n  else if (body.status_code === 'FINISHED') action = 'publish';\n  else if (body.status_code === 'ERROR') { action = 'error'; errMsg = 'Processamento da mídia falhou no Instagram' + (body.status ? ': ' + String(body.status).slice(0, 300) : ''); }\n  out.push({ json: { id: r.id, instagram_business_id: r.instagram_business_id, creation_id: r.creation_id, action, error: errMsg } });\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    920,
+    320
+   ],
+   "id": "classify",
+   "name": "Classify"
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "strict"
+     },
+     "conditions": [
+      {
+       "id": "c1",
+       "leftValue": "={{ $json.action }}",
+       "rightValue": "publish",
+       "operator": {
+        "type": "string",
+        "operation": "equals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    1140,
+    320
+   ],
+   "id": "needs_publish",
+   "name": "Needs Publish?"
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "strict"
+     },
+     "conditions": [
+      {
+       "id": "c1",
+       "leftValue": "={{ $json.action }}",
+       "rightValue": "error",
+       "operator": {
+        "type": "string",
+        "operation": "equals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    1360,
+    460
+   ],
+   "id": "is_error",
+   "name": "Is Error?"
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "UPDATE social_post_actions SET status = 'error', error = $2, executed_at = now() WHERE id = $1;",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$json.id, $json.error] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    1580,
+    460
+   ],
+   "id": "save_error",
+   "name": "Save Error",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "return $input.all().map((item) => ({ json: { id: item.json.id, instagram_business_id: item.json.instagram_business_id, creation_id: item.json.creation_id } }));"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1360,
+    180
+   ],
+   "id": "build_publish_request",
+   "name": "Build Publish Request"
+  },
+  {
+   "parameters": {
+    "url": "=https://graph.facebook.com/v21.0/{{ $json.instagram_business_id }}/media_publish",
+    "method": "POST",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "options": {
+     "timeout": 30000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    },
+    "jsonBody": "={{ JSON.stringify({ creation_id: $json.creation_id }) }}",
+    "sendBody": true,
+    "specifyBody": "json"
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1580,
+    180
+   ],
+   "id": "call_publish",
+   "name": "Call Publish",
+   "credentials": {
+    "httpQueryAuth": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const reqItems = $('Build Publish Request').all();\nconst resp = $input.all();\nconst out = [];\nfor (let i = 0; i < resp.length; i++) {\n  const id = reqItems[i].json.id;\n  const status = resp[i].json.statusCode;\n  const body = resp[i].json.body || {};\n  const ok = status >= 200 && status < 300;\n  out.push({ json: { id, ok, media_id: ok ? body.id : null, error: ok ? null : (body.error ? JSON.stringify(body.error).slice(0, 500) : `HTTP ${status}`) } });\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1800,
+    180
+   ],
+   "id": "build_publish_result",
+   "name": "Build Publish Result"
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "UPDATE social_post_actions SET status = $2, meta_media_id = $3, error = $4, executed_at = now() WHERE id = $1;",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$json.id, $json.ok ? 'done' : 'error', $json.media_id, $json.error] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    2020,
+    100
+   ],
+   "id": "save_publish_result",
+   "name": "Save Publish Result",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "strict"
+     },
+     "conditions": [
+      {
+       "id": "c1",
+       "leftValue": "={{ $json.ok }}",
+       "rightValue": true,
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    2020,
+    260
+   ],
+   "id": "ok_fetch_permalink",
+   "name": "Ok? Fetch Permalink"
+  },
+  {
+   "parameters": {
+    "url": "=https://graph.facebook.com/v21.0/{{ $json.media_id }}?fields=permalink",
+    "method": "GET",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "options": {
+     "timeout": 30000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    }
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    2240,
+    260
+   ],
+   "id": "fetch_permalink",
+   "name": "Fetch Permalink",
+   "credentials": {
+    "httpQueryAuth": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "UPDATE social_post_actions SET permalink = $2 WHERE id = $1;",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$('Build Publish Result').item.json.id, ($json.body || $json).permalink || null] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    2460,
+    260
+   ],
+   "id": "save_permalink",
+   "name": "Save Permalink",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "WITH claimed AS (\n  UPDATE social_post_actions SET status = 'deleting'\n  WHERE id IN (SELECT id FROM social_post_actions WHERE status = 'delete_requested' ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED)\n  RETURNING id, meta_media_id\n)\nSELECT * FROM claimed;",
+    "options": {
+     "alwaysOutputData": true
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    260,
+    640
+   ],
+   "id": "claim_deletes",
+   "name": "Claim Deletes",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "url": "=https://graph.facebook.com/v21.0/{{ $json.meta_media_id }}",
+    "method": "DELETE",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "options": {
+     "timeout": 30000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    }
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    480,
+    640
+   ],
+   "id": "call_delete",
+   "name": "Call Delete",
+   "credentials": {
+    "httpQueryAuth": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const reqItems = $('Claim Deletes').all();\nconst resp = $input.all();\nconst out = [];\nfor (let i = 0; i < resp.length; i++) {\n  const id = reqItems[i].json.id;\n  const status = resp[i].json.statusCode;\n  const body = resp[i].json.body || {};\n  const ok = (status >= 200 && status < 300) && body.success !== false;\n  const errMsg = ok ? null : (body.error ? JSON.stringify(body.error).slice(0, 500) : `HTTP ${status}`);\n  out.push({ json: { id, status: ok ? 'deleted' : 'done', delete_error: errMsg } });\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    700,
+    640
+   ],
+   "id": "build_delete_result",
+   "name": "Build Delete Result"
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "UPDATE social_post_actions SET status = $2, delete_error = $3,\n  deleted_at = CASE WHEN $2 = 'deleted' THEN now() ELSE deleted_at END\nWHERE id = $1;",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$json.id, $json.status, $json.delete_error] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    920,
+    640
+   ],
+   "id": "save_delete_result",
+   "name": "Save Delete Result",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "// Facebook: a capa é enviada depois que o vídeo foi criado\nconst reqItems = $('Build Request').all();\nconst out = [];\n$input.all().forEach((item, i) => {\n  const r = reqItems[i].json;\n  if (r.network === 'facebook' && r.media_type === 'video' && r.cover_url && item.json.status === 'done') {\n    out.push({ json: { id: r.id, video_id: item.json.meta_media_id, cover_url: r.cover_url } });\n  }\n});\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1140,
+    180
+   ],
+   "id": "fb_cover_needed",
+   "name": "FB Cover Needed"
+  },
+  {
+   "parameters": {
+    "url": "={{ $json.cover_url }}",
+    "options": {
+     "timeout": 30000,
+     "response": {
+      "response": {
+       "responseFormat": "file"
+      }
+     }
+    }
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1360,
+    180
+   ],
+   "id": "fb_dl_cover",
+   "name": "FB Download Cover",
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "method": "POST",
+    "url": "=https://graph.facebook.com/v21.0/{{ $('FB Cover Needed').item.json.video_id }}/thumbnails",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendBody": true,
+    "contentType": "multipart-form-data",
+    "bodyParameters": {
+     "parameters": [
+      {
+       "parameterType": "formBinaryData",
+       "name": "source",
+       "inputDataFieldName": "data"
+      },
+      {
+       "parameterType": "formData",
+       "name": "is_preferred",
+       "value": "true"
+      }
+     ]
+    },
+    "options": {
+     "timeout": 30000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    }
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1580,
+    180
+   ],
+   "id": "fb_set_cover",
+   "name": "FB Set Cover",
+   "credentials": {
+    "httpQueryAuth": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "UPDATE social_post_actions SET cover_error = $2 WHERE id = $1;",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$('FB Cover Needed').item.json.id, ($json.statusCode >= 200 && $json.statusCode < 300) ? null : JSON.stringify(($json.body || {}).error || $json.error || 'falha ao enviar a capa').slice(0, 300)] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    1800,
+    180
+   ],
+   "id": "fb_save_cover",
+   "name": "FB Save Cover Result",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  }
+ ],
+ "connections": {
+  "Every Minute": {
+   "main": [
+    [
+     {
+      "node": "Claim New",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Claim Processing",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Claim Deletes",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Manual Trigger": {
+   "main": [
+    [
+     {
+      "node": "Claim New",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Claim Processing",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Claim Deletes",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Claim New": {
+   "main": [
+    [
+     {
+      "node": "Build Request",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build Request": {
+   "main": [
+    [
+     {
+      "node": "Call Graph",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call Graph": {
+   "main": [
+    [
+     {
+      "node": "Build Result",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build Result": {
+   "main": [
+    [
+     {
+      "node": "Save Result",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "FB Cover Needed",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Claim Processing": {
+   "main": [
+    [
+     {
+      "node": "Build Status Request",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build Status Request": {
+   "main": [
+    [
+     {
+      "node": "Check Status",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Check Status": {
+   "main": [
+    [
+     {
+      "node": "Classify",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Classify": {
+   "main": [
+    [
+     {
+      "node": "Needs Publish?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Needs Publish?": {
+   "main": [
+    [
+     {
+      "node": "Build Publish Request",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Is Error?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Is Error?": {
+   "main": [
+    [
+     {
+      "node": "Save Error",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    []
+   ]
+  },
+  "Build Publish Request": {
+   "main": [
+    [
+     {
+      "node": "Call Publish",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call Publish": {
+   "main": [
+    [
+     {
+      "node": "Build Publish Result",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build Publish Result": {
+   "main": [
+    [
+     {
+      "node": "Save Publish Result",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Ok? Fetch Permalink",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ok? Fetch Permalink": {
+   "main": [
+    [
+     {
+      "node": "Fetch Permalink",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    []
+   ]
+  },
+  "Fetch Permalink": {
+   "main": [
+    [
+     {
+      "node": "Save Permalink",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Claim Deletes": {
+   "main": [
+    [
+     {
+      "node": "Call Delete",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call Delete": {
+   "main": [
+    [
+     {
+      "node": "Build Delete Result",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build Delete Result": {
+   "main": [
+    [
+     {
+      "node": "Save Delete Result",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "FB Cover Needed": {
+   "main": [
+    [
+     {
+      "node": "FB Download Cover",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "FB Download Cover": {
+   "main": [
+    [
+     {
+      "node": "FB Set Cover",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "FB Set Cover": {
+   "main": [
+    [
+     {
+      "node": "FB Save Cover Result",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {}
+}

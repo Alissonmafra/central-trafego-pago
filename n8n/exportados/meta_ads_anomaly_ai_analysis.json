@@ -1,0 +1,516 @@
+{
+ "id": "CuJxBkvR5MCXSCND",
+ "name": "Meta Ads Anomaly + AI Analysis",
+ "active": true,
+ "nodes": [
+  {
+   "parameters": {},
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    0
+   ],
+   "id": "trig1",
+   "name": "Manual Trigger"
+  },
+  {
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "cronExpression",
+       "expression": "0 7 * * *"
+      }
+     ]
+    }
+   },
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    200
+   ],
+   "id": "sched1",
+   "name": "Daily Schedule"
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "WITH latest AS (\n  -- ontem (dia completo): hoje as 7h ainda esta incompleto e gerava falsos 'entrega caiu'\n  SELECT campaign_id, date as d\n  FROM campaign_insights_daily\n  WHERE date = (now() at time zone 'America/Sao_Paulo')::date - 1\n),\ntoday AS (\n  SELECT i.*\n  FROM campaign_insights_daily i\n  JOIN latest l ON l.campaign_id = i.campaign_id AND l.d = i.date\n),\nbaseline AS (\n  SELECT\n    i.campaign_id,\n    avg(i.spend) as avg_spend,\n    avg(i.ctr) as avg_ctr,\n    avg(i.cost_per_result) FILTER (WHERE i.cost_per_result IS NOT NULL) as avg_cpr,\n    count(*) as history_days\n  FROM campaign_insights_daily i\n  JOIN today t ON t.campaign_id = i.campaign_id\n  WHERE i.date >= t.date - 8 AND i.date < t.date\n  GROUP BY i.campaign_id\n)\nSELECT\n  a.id as ad_account_id, a.name as account_name,\n  c.id as campaign_id, c.name as campaign_name,\n  t.date, t.spend, t.ctr, t.cpc, t.frequency, t.results, t.cost_per_result,\n  b.avg_spend, b.avg_ctr, b.avg_cpr, COALESCE(b.history_days,0) as history_days\nFROM today t\nJOIN campaigns c ON c.id = t.campaign_id\nJOIN ad_accounts a ON a.id = c.ad_account_id\nLEFT JOIN baseline b ON b.campaign_id = t.campaign_id\nWHERE a.is_managed;",
+    "options": {
+     "queryReplacement": "={{ [] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    300,
+    0
+   ],
+   "id": "pg_metrics",
+   "name": "Get Campaign Metrics + Baseline",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "\nconst rows = items.map(i => i.json);\nconst out = [];\n\nfunction pct(current, base) {\n  if (base === null || base === undefined || Number(base) === 0) return null;\n  return ((Number(current) - Number(base)) / Number(base)) * 100;\n}\n\nfor (const r of rows) {\n  const hasBaseline = r.history_days && Number(r.history_days) >= 3;\n\n  if (r.frequency !== null && r.frequency !== undefined && Number(r.frequency) > 3.5) {\n    out.push({ json: {\n      ad_account_id: r.ad_account_id, account_name: r.account_name,\n      campaign_id: r.campaign_id, date: r.date,\n      type: 'frequencia_alta', category: 'CRIATIVO', severity: Number(r.frequency) > 5 ? 'high' : 'medium',\n      metric: 'frequency', delta_pct: null,\n      description: `Frequência de ${Number(r.frequency).toFixed(2)} na campanha \"${r.campaign_name}\" (conta ${r.account_name}) — possível fadiga de anúncio, considere renovar criativos.`\n    }});\n  }\n\n  if (Number(r.spend) > 20 && (!r.results || Number(r.results) === 0)) {\n    out.push({ json: {\n      ad_account_id: r.ad_account_id, account_name: r.account_name,\n      campaign_id: r.campaign_id, date: r.date,\n      type: 'sem_resultados', category: 'CONVERSAO', severity: Number(r.spend) > 50 ? 'high' : 'medium',\n      metric: 'results', delta_pct: null,\n      description: `Campanha \"${r.campaign_name}\" (conta ${r.account_name}) gastou R$${Number(r.spend).toFixed(2)} sem gerar nenhum resultado registrado.`\n    }});\n  }\n\n  if (hasBaseline) {\n    const cprDelta = pct(r.cost_per_result, r.avg_cpr);\n    if (cprDelta !== null && r.cost_per_result && cprDelta > 30) {\n      out.push({ json: {\n        ad_account_id: r.ad_account_id, account_name: r.account_name,\n        campaign_id: r.campaign_id, date: r.date,\n        type: 'custo_por_resultado_subiu', category: 'PERFORMANCE', severity: cprDelta > 60 ? 'high' : 'medium',\n        metric: 'cost_per_result', delta_pct: Number(cprDelta.toFixed(1)),\n        description: `Custo por resultado da campanha \"${r.campaign_name}\" (conta ${r.account_name}) subiu ${cprDelta.toFixed(0)}% vs a média recente (R$${Number(r.avg_cpr).toFixed(2)} -> R$${Number(r.cost_per_result).toFixed(2)}).`\n      }});\n    }\n\n    const ctrDelta = pct(r.ctr, r.avg_ctr);\n    if (ctrDelta !== null && ctrDelta < -30) {\n      out.push({ json: {\n        ad_account_id: r.ad_account_id, account_name: r.account_name,\n        campaign_id: r.campaign_id, date: r.date,\n        type: 'ctr_caiu', category: 'PERFORMANCE', severity: ctrDelta < -60 ? 'high' : 'medium',\n        metric: 'ctr', delta_pct: Number(ctrDelta.toFixed(1)),\n        description: `CTR da campanha \"${r.campaign_name}\" (conta ${r.account_name}) caiu ${Math.abs(ctrDelta).toFixed(0)}% vs a média recente — possível fadiga de criativo ou público saturado.`\n      }});\n    }\n\n    const spendDelta = pct(r.spend, r.avg_spend);\n    if (spendDelta !== null && Number(r.avg_spend) > 10 && spendDelta < -70) {\n      out.push({ json: {\n        ad_account_id: r.ad_account_id, account_name: r.account_name,\n        campaign_id: r.campaign_id, date: r.date,\n        type: 'entrega_caiu', category: 'RASTREAMENTO', severity: 'high',\n        metric: 'spend', delta_pct: Number(spendDelta.toFixed(1)),\n        description: `Gasto da campanha \"${r.campaign_name}\" (conta ${r.account_name}) caiu ${Math.abs(spendDelta).toFixed(0)}% vs a média recente — possível problema de entrega, orçamento pausado ou anúncio reprovado.`\n      }});\n    }\n  }\n}\n\nreturn out;\n"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    600,
+    0
+   ],
+   "id": "code_detect",
+   "name": "Detect Anomalies"
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "INSERT INTO anomalies (ad_account_id, campaign_id, date, type, category, severity, metric, delta_pct, description)\nVALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\nRETURNING id, ad_account_id, campaign_id, date, type, severity, metric, delta_pct, description, $10::text as account_name;",
+    "options": {
+     "queryReplacement": "={{ [$json.ad_account_id, $json.campaign_id, $json.date, $json.type, $json.category, $json.severity, $json.metric, $json.delta_pct, $json.description, $json.account_name] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    900,
+    0
+   ],
+   "id": "pg_insert_anomalies",
+   "name": "Insert Anomalies",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "\nconst groups = {};\nfor (const item of items) {\n  const r = item.json;\n  const key = r.ad_account_id;\n  if (!groups[key]) groups[key] = { ad_account_id: key, account_name: r.account_name, anomalies: [] };\n  groups[key].anomalies.push({\n    type: r.type, severity: r.severity, metric: r.metric,\n    delta_pct: r.delta_pct, description: r.description,\n    campaign_id: r.campaign_id, date: r.date\n  });\n}\nreturn Object.values(groups).map(g => ({ json: g }));\n"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1200,
+    0
+   ],
+   "id": "code_group",
+   "name": "Group by Account"
+  },
+  {
+   "parameters": {
+    "method": "POST",
+    "url": "https://api.openai.com/v1/chat/completions",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ { \"model\": \"gpt-4o-mini\", \"response_format\": { \"type\": \"json_object\" }, \"messages\": [ { \"role\": \"system\", \"content\": \"Você é um especialista sênior em tráfego pago (Meta Ads) de uma agência brasileira. Analise os alertas de performance de uma conta de anúncios e responda em português, em JSON válido no formato {\\\"summary\\\": string, \\\"recommendations\\\": [string, ...]}. Seja específico e acionável, citando os nomes das campanhas quando fizer sentido. No máximo 5 recomendações, priorizadas pela mais urgente.\" }, { \"role\": \"user\", \"content\": \"Conta: \" + $('Group by Account').item.json.account_name + \"\\n\\nAlertas detectados:\\n\" + $('Group by Account').item.json.anomalies.map(a => \"- [\" + a.severity + \"] \" + a.description).join(\"\\n\") } ] } }}",
+    "options": {}
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1500,
+    0
+   ],
+   "id": "http_openai",
+   "name": "Call OpenAI",
+   "credentials": {
+    "httpHeaderAuth": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForEachItem",
+    "jsCode": "\nconst original = $('Group by Account').item.json;\nlet parsed = { summary: '', recommendations: [] };\ntry {\n  const content = $json.choices[0].message.content;\n  parsed = JSON.parse(content);\n} catch (e) {\n  parsed = { summary: 'Falha ao interpretar resposta da IA: ' + String(e), recommendations: [] };\n}\nreturn {\n  json: {\n    ad_account_id: original.ad_account_id,\n    date: new Date().toISOString().slice(0,10),\n    summary: parsed.summary || '',\n    recommendations: JSON.stringify(parsed.recommendations || []),\n    model_used: $json.model || 'gpt-4o-mini'\n  }\n};\n"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1800,
+    0
+   ],
+   "id": "code_parse",
+   "name": "Parse AI Response"
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "INSERT INTO ai_recommendations (ad_account_id, date, summary, recommendations, model_used)\nVALUES ($1,$2,$3,$4::jsonb,$5)\nRETURNING id, ad_account_id, date;",
+    "options": {
+     "queryReplacement": "={{ [$json.ad_account_id, $json.date, $json.summary, $json.recommendations, $json.model_used] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    2100,
+    0
+   ],
+   "id": "pg_insert_reco",
+   "name": "Insert AI Recommendation",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "SELECT ad_account_id, account_name, currency, monthly_budget, spend_month,\n  is_prepaid, balance_amount, avg_daily_spend_7d, days_of_balance,\n  days_elapsed_month, days_in_month\nFROM v_account_financial\nWHERE is_delivering; -- so contas com campanha ativa e gasto nos ultimos 7 dias",
+    "options": {
+     "queryReplacement": "={{ [] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    300,
+    300
+   ],
+   "id": "pg_financial_signals",
+   "name": "Get Financial Signals",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "\nconst rows = items.map(i => i.json);\nconst out = [];\nconst today = new Date().toISOString().slice(0,10);\n\nfor (const r of rows) {\n  if (r.is_prepaid && r.balance_amount !== null && r.balance_amount !== undefined) {\n    const bal = Number(r.balance_amount);\n    const hasKnownDays = r.days_of_balance !== null && r.days_of_balance !== undefined;\n    const days = hasKnownDays ? Number(r.days_of_balance) : null;\n\n    if (bal <= 0) {\n      out.push({ json: {\n        ad_account_id: r.ad_account_id, campaign_id: null, date: today,\n        type: 'saldo_critico', category: 'SALDO', severity: 'high',\n        metric: 'balance_amount', delta_pct: null,\n        description: `Conta \"${r.account_name}\" está com saldo zerado (R$${bal.toFixed(2)}) — provavelmente parou de entregar anúncios por falta de saldo.`\n      }});\n    } else if (days !== null && days < 2) {\n      out.push({ json: {\n        ad_account_id: r.ad_account_id, campaign_id: null, date: today,\n        type: 'saldo_critico', category: 'SALDO', severity: 'high',\n        metric: 'days_of_balance', delta_pct: null,\n        description: `Saldo da conta \"${r.account_name}\" acaba em ${days.toFixed(1)} dia(s) no ritmo atual de gasto (R$${Number(r.avg_daily_spend_7d||0).toFixed(2)}/dia). Reforçar saldo com urgência.`\n      }});\n    } else if (days !== null && days < 4) {\n      out.push({ json: {\n        ad_account_id: r.ad_account_id, campaign_id: null, date: today,\n        type: 'saldo_atencao', category: 'SALDO', severity: 'medium',\n        metric: 'days_of_balance', delta_pct: null,\n        description: `Saldo da conta \"${r.account_name}\" dura aproximadamente ${days.toFixed(1)} dias no ritmo atual — vale planejar reforço.`\n      }});\n    }\n  }\n\n  if (r.monthly_budget && Number(r.monthly_budget) > 0 && r.days_elapsed_month > 0) {\n    const pctUsed = (Number(r.spend_month||0) / Number(r.monthly_budget)) * 100;\n    const pctElapsed = (Number(r.days_elapsed_month) / Number(r.days_in_month)) * 100;\n    const gap = pctUsed - pctElapsed;\n    if (gap > 25) {\n      out.push({ json: {\n        ad_account_id: r.ad_account_id, campaign_id: null, date: today,\n        type: 'orcamento_risco', category: 'ORCAMENTO', severity: gap > 40 ? 'high' : 'medium',\n        metric: 'budget_pacing', delta_pct: Number(gap.toFixed(1)),\n        description: `Conta \"${r.account_name}\" já usou ${pctUsed.toFixed(0)}% do orçamento mensal com apenas ${pctElapsed.toFixed(0)}% do mês transcorrido — risco de ultrapassar o orçamento.`\n      }});\n    }\n  }\n}\n\nreturn out;\n"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    600,
+    300
+   ],
+   "id": "code_detect_financial",
+   "name": "Detect Financial Anomalies"
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "const PRICES = { 'gpt-4o': { in: 2.5, out: 10 }, 'gpt-4o-mini': { in: 0.15, out: 0.6 } };\nconst SRC = 'Meta Ads - Anomalias IA';\nconst q = (s) => String(s || '').replace(/'/g, \"''\");\nconst rows = [];\nfor (const it of $input.all()) {\n  const j = it.json || {};\n  const body = j.body && typeof j.body === 'object' ? j.body : j;\n  const usage = body.usage || {};\n  const model = body.model || j.model || 'desconhecido';\n  const pin = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;\n  const pout = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;\n  const images = Array.isArray(body.data) ? body.data.length : 0;\n  const key = Object.keys(PRICES).find((k) => String(model).startsWith(k));\n  const p = PRICES[key] || { in: 2.5, out: 10 };\n  const cost = (pin * p.in + pout * p.out) / 1e6 + images * 0.04;\n  rows.push(\"('\" + q(SRC) + \"', '\" + q(model) + \"', \" + pin + \", \" + pout + \", \" + images + \", \" + cost.toFixed(6) + \")\");\n}\nif (!rows.length) return [];\nreturn [{ json: { sql: 'INSERT INTO openai_usage (source, model, prompt_tokens, completion_tokens, images, cost_usd) VALUES ' + rows.join(', ') + ';' } }];"
+   },
+   "id": "ou-calc-CuJxBk",
+   "name": "OpenAI Usage Calc",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1720,
+    160
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "={{ $json.sql }}",
+    "options": {}
+   },
+   "id": "ou-save-CuJxBk",
+   "name": "OpenAI Usage Save",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    1940,
+    160
+   ],
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "method": "POST",
+    "url": "https://tokens.epuredigital.com.br/v1/chat/completions",
+    "authentication": "none",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ { \"model\": \"claude-sonnet-5-5\", \"response_format\": { \"type\": \"json_object\" }, \"messages\": [ { \"role\": \"system\", \"content\": \"Você é um especialista sênior em tráfego pago (Meta Ads) de uma agência brasileira. Analise os alertas de performance de uma conta de anúncios e responda em português, em JSON válido no formato {\\\"summary\\\": string, \\\"recommendations\\\": [string, ...]}. Seja específico e acionável, citando os nomes das campanhas quando fizer sentido. No máximo 5 recomendações, priorizadas pela mais urgente.\" }, { \"role\": \"user\", \"content\": \"Conta: \" + $json.account_name + \"\\n\\nAlertas detectados:\\n\" + $json.anomalies.map(a => \"- [\" + a.severity + \"] \" + a.description).join(\"\\n\") } ] } }}",
+    "options": {
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    },
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Authorization",
+       "value": "Bearer ***REMOVIDO***"
+      }
+     ]
+    }
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1500,
+    -160
+   ],
+   "id": "64857742-557c-4054-b773-f5f335ef22f4",
+   "name": "Call Gateway (Claude)"
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "strict"
+     },
+     "conditions": [
+      {
+       "id": "gw-ok",
+       "leftValue": "={{ $json.statusCode }}",
+       "rightValue": 200,
+       "operator": {
+        "type": "number",
+        "operation": "equals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "id": "b3ef6d8c-98d3-4bb8-8366-4258b4280382",
+   "name": "Gateway OK?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    1520,
+    -160
+   ]
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "return $input.all().map((item) => ({ json: item.json.body }));"
+   },
+   "id": "9590347e-3fee-454d-baef-aa0819a823c8",
+   "name": "Unwrap Gateway Body",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1540,
+    -160
+   ]
+  }
+ ],
+ "connections": {
+  "Manual Trigger": {
+   "main": [
+    [
+     {
+      "node": "Get Campaign Metrics + Baseline",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Get Financial Signals",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Daily Schedule": {
+   "main": [
+    [
+     {
+      "node": "Get Campaign Metrics + Baseline",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Get Financial Signals",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Campaign Metrics + Baseline": {
+   "main": [
+    [
+     {
+      "node": "Detect Anomalies",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Detect Anomalies": {
+   "main": [
+    [
+     {
+      "node": "Insert Anomalies",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Insert Anomalies": {
+   "main": [
+    [
+     {
+      "node": "Group by Account",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Group by Account": {
+   "main": [
+    [
+     {
+      "node": "Call Gateway (Claude)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call OpenAI": {
+   "main": [
+    [
+     {
+      "node": "Parse AI Response",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "OpenAI Usage Calc",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Parse AI Response": {
+   "main": [
+    [
+     {
+      "node": "Insert AI Recommendation",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Financial Signals": {
+   "main": [
+    [
+     {
+      "node": "Detect Financial Anomalies",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Detect Financial Anomalies": {
+   "main": [
+    [
+     {
+      "node": "Insert Anomalies",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "OpenAI Usage Calc": {
+   "main": [
+    [
+     {
+      "node": "OpenAI Usage Save",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call Gateway (Claude)": {
+   "main": [
+    [
+     {
+      "node": "Gateway OK?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Gateway OK?": {
+   "main": [
+    [
+     {
+      "node": "Unwrap Gateway Body",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Call OpenAI",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Unwrap Gateway Body": {
+   "main": [
+    [
+     {
+      "node": "Parse AI Response",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "OpenAI Usage Calc",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "timezone": "America/Sao_Paulo",
+  "callerPolicy": "workflowsFromSameOwner",
+  "availableInMCP": false
+ }
+}

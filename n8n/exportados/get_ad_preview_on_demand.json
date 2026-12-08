@@ -1,0 +1,311 @@
+{
+ "id": "o3iYWV2vHX3DjVv3",
+ "name": "Get Ad Preview On Demand",
+ "active": true,
+ "nodes": [
+  {
+   "parameters": {},
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    200,
+    300
+   ],
+   "id": "trigger_manual",
+   "name": "Manual Trigger"
+  },
+  {
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "get-ad-preview",
+    "responseMode": "responseNode",
+    "options": {}
+   },
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    200,
+    460
+   ],
+   "id": "trigger_webhook",
+   "name": "Webhook Preview",
+   "webhookId": "get-ad-preview"
+  },
+  {
+   "parameters": {
+    "jsCode": "let b = $json.body || $json\ntry { b = $('Webhook Preview').first().json.body || b } catch (e) { /* execução manual */ }\nconst meta_ad_id = b.meta_ad_id\nif (!meta_ad_id) throw new Error('meta_ad_id obrigatório')\nreturn [{ json: { meta_ad_id: String(meta_ad_id) } }]"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    420,
+    460
+   ],
+   "id": "normalize",
+   "name": "Normaliza Entrada"
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "=https://graph.facebook.com/v21.0/{{ $json.meta_ad_id }}/previews",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "ad_format",
+       "value": "MOBILE_FEED_STANDARD"
+      }
+     ]
+    },
+    "options": {
+     "timeout": 15000,
+     "response": {
+      "response": {
+       "neverError": true
+      }
+     }
+    }
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    640,
+    460
+   ],
+   "id": "get_preview",
+   "name": "Busca Preview na Meta",
+   "onError": "continueRegularOutput",
+   "credentials": {
+    "httpQueryAuth": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const r = $json\nconst body = r && r.data && r.data[0] && r.data[0].body\nif (!body) {\n  return [{ json: { ok: false, error: (r && r.error && r.error.message) || 'Sem preview disponível' } }]\n}\nconst m = body.match(/src=\"([^\"]+)\"/)\nif (!m) return [{ json: { ok: false, error: 'Formato de resposta inesperado' } }]\nconst previewUrl = m[1].replace(/&amp;/g, '&')\nreturn [{ json: { ok: true, previewUrl } }]"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    860,
+    460
+   ],
+   "id": "extract",
+   "name": "Extrai URL"
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "UPDATE creatives SET preview_url = $2, preview_fetched_at = now()\nWHERE ad_id = (SELECT id FROM ads WHERE meta_ad_id = $1) AND $2 IS NOT NULL;",
+    "options": {
+     "queryReplacement": "={{ [$('Normaliza Entrada').item.json.meta_ad_id, $json.ok ? $json.previewUrl : null] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1080,
+    460
+   ],
+   "id": "update_cache",
+   "name": "Atualiza Cache",
+   "onError": "continueRegularOutput",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "respondWith": "json",
+    "responseBody": "={{ $('Extrai URL').item.json }}",
+    "options": {}
+   },
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.4,
+   "position": [
+    1300,
+    460
+   ],
+   "id": "respond",
+   "name": "Responde"
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT EXISTS (SELECT 1 FROM ads WHERE meta_ad_id = $1::text) AS ok;",
+    "options": {
+     "queryReplacement": "={{ [String(($json.body || {}).meta_ad_id || '')] }}"
+    }
+   },
+   "id": "anuncio_existe",
+   "name": "Anúncio Existe",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    320,
+    660
+   ],
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose"
+     },
+     "conditions": [
+      {
+       "id": "ok",
+       "leftValue": "={{ $json.ok }}",
+       "rightValue": true,
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "id": "if_ok",
+   "name": "Autorizado?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    460,
+    660
+   ]
+  },
+  {
+   "parameters": {
+    "respondWith": "json",
+    "responseBody": "={{ JSON.stringify({ error: 'unauthorized' }) }}",
+    "options": {
+     "responseCode": 401
+    }
+   },
+   "id": "resp_401",
+   "name": "Responde 401",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    600,
+    780
+   ]
+  }
+ ],
+ "connections": {
+  "Manual Trigger": {
+   "main": [
+    [
+     {
+      "node": "Normaliza Entrada",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Webhook Preview": {
+   "main": [
+    [
+     {
+      "node": "Anúncio Existe",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Normaliza Entrada": {
+   "main": [
+    [
+     {
+      "node": "Busca Preview na Meta",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Busca Preview na Meta": {
+   "main": [
+    [
+     {
+      "node": "Extrai URL",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Extrai URL": {
+   "main": [
+    [
+     {
+      "node": "Atualiza Cache",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Atualiza Cache": {
+   "main": [
+    [
+     {
+      "node": "Responde",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Anúncio Existe": {
+   "main": [
+    [
+     {
+      "node": "Autorizado?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Autorizado?": {
+   "main": [
+    [
+     {
+      "node": "Normaliza Entrada",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Responde 401",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

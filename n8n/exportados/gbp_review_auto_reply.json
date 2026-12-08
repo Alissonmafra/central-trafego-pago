@@ -1,0 +1,778 @@
+{
+ "id": "RBK9bjhHuRERITYi",
+ "name": "GBP Review Auto-Reply",
+ "active": true,
+ "nodes": [
+  {
+   "id": "e86d5757-3e1b-48b6-95a9-3862e5d272ba",
+   "name": "Every 15 Min",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "position": [
+    -200,
+    260
+   ],
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "minutes",
+       "minutesInterval": 15
+      }
+     ]
+    }
+   },
+   "typeVersion": 1.2
+  },
+  {
+   "id": "136d7baf-ddb4-4c9f-a745-433601948373",
+   "name": "Manual Trigger",
+   "type": "n8n-nodes-base.manualTrigger",
+   "position": [
+    -200,
+    100
+   ],
+   "parameters": {},
+   "typeVersion": 1
+  },
+  {
+   "id": "4bd42c59-8031-4604-836f-a58b70468ce1",
+   "name": "Credentials",
+   "type": "n8n-nodes-base.set",
+   "position": [
+    20,
+    180
+   ],
+   "parameters": {
+    "options": {},
+    "assignments": {
+     "assignments": [
+      {
+       "id": "c1",
+       "name": "client_id",
+       "type": "string",
+       "value": "***REMOVIDO***"
+      },
+      {
+       "id": "c2",
+       "name": "client_secret",
+       "type": "string",
+       "value": "***REMOVIDO***"
+      },
+      {
+       "id": "c3",
+       "name": "refresh_token",
+       "type": "string",
+       "value": "***REMOVIDO***"
+      }
+     ]
+    }
+   },
+   "typeVersion": 3.4
+  },
+  {
+   "id": "6b13e73f-c565-40f9-9668-1c51ac7ad815",
+   "name": "Get Access Token",
+   "type": "n8n-nodes-base.httpRequest",
+   "position": [
+    240,
+    180
+   ],
+   "parameters": {
+    "url": "https://oauth2.googleapis.com/token",
+    "method": "POST",
+    "options": {},
+    "sendBody": true,
+    "contentType": "form-urlencoded",
+    "bodyParameters": {
+     "parameters": [
+      {
+       "name": "client_id",
+       "value": "={{ $json.client_id }}"
+      },
+      {
+       "name": "client_secret",
+       "value": "={{ $json.client_secret }}"
+      },
+      {
+       "name": "refresh_token",
+       "value": "={{ $json.refresh_token }}"
+      },
+      {
+       "name": "grant_type",
+       "value": "refresh_token"
+      }
+     ]
+    }
+   },
+   "typeVersion": 4.2
+  },
+  {
+   "id": "7d4639b8-3b65-4991-a059-048009b432be",
+   "name": "Get Locations",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    460,
+    180
+   ],
+   "parameters": {
+    "query": "SELECT l.id, l.google_location_id, l.title, l.locality, ga.google_account_id FROM gmb_locations l JOIN gmb_accounts ga ON ga.id = l.gmb_account_id WHERE l.is_active AND l.is_managed",
+    "options": {},
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.6
+  },
+  {
+   "id": "621868dd-b806-4da0-8a5c-8fa2e4a572aa",
+   "name": "Get Recent Reviews",
+   "type": "n8n-nodes-base.httpRequest",
+   "onError": "continueRegularOutput",
+   "position": [
+    700,
+    180
+   ],
+   "parameters": {
+    "url": "=https://mybusiness.googleapis.com/v4/accounts/{{ $json.google_account_id }}/locations/{{ $json.google_location_id }}/reviews?pageSize=30&orderBy=updateTime%20desc",
+    "method": "GET",
+    "options": {
+     "timeout": 30000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    },
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Authorization",
+       "value": "=Bearer {{ $('Get Access Token').first().json.access_token }}"
+      }
+     ]
+    }
+   },
+   "typeVersion": 4.2
+  },
+  {
+   "id": "397e0e1e-afae-41c1-a88a-bf914d1fb547",
+   "name": "Flatten Reviews",
+   "type": "n8n-nodes-base.code",
+   "position": [
+    940,
+    180
+   ],
+   "parameters": {
+    "jsCode": "const STAR = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };\nconst resp = $input.all();\nconst out = [];\nfor (let i = 0; i < resp.length; i++) {\n  if (resp[i].json.statusCode < 200 || resp[i].json.statusCode >= 300) continue;\n  const loc = $('Get Locations').itemMatching(i).json;\n  for (const r of ((resp[i].json.body || {}).reviews || [])) {\n    if (r.reviewReply) continue;\n    out.push({ json: {\n      googleReviewId: r.name,\n      locationId: loc.id,\n      starRating: STAR[r.starRating] || null,\n      reviewerName: (r.reviewer || {}).displayName || null,\n      comment: r.comment || null,\n      createTime: r.createTime,\n    }, pairedItem: { item: i } });\n  }\n}\nreturn out;"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "dd52e6f8-af82-4e61-8bbf-7a4237e7963b",
+   "name": "Claim Review",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    1180,
+    180
+   ],
+   "parameters": {
+    "query": "WITH ins AS (\n  INSERT INTO gbp_review_auto (google_review_id, gmb_location_id, star_rating, reviewer_name, comment, review_create_time, status)\n  VALUES ($1, $2, $3, $4, $5, $6::timestamptz,\n    CASE WHEN $6::timestamptz < now() - interval '2 days' THEN 'legacy' ELSE 'new' END)\n  ON CONFLICT (google_review_id) DO NOTHING\n  RETURNING *\n)\nSELECT ins.google_review_id, ins.gmb_location_id, ins.star_rating, ins.reviewer_name, ins.comment, ins.review_create_time, ins.status,\n  l.title AS location_title, l.locality\nFROM ins JOIN gmb_locations l ON l.id = ins.gmb_location_id;",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$json.googleReviewId, $json.locationId, $json.starRating, $json.reviewerName, $json.comment, $json.createTime] }}"
+    },
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.6
+  },
+  {
+   "id": "1e436d73-6e61-49a3-8bbd-8997bd88f784",
+   "name": "Only New Reviews",
+   "type": "n8n-nodes-base.if",
+   "position": [
+    1420,
+    180
+   ],
+   "parameters": {
+    "options": {},
+    "conditions": {
+     "options": {
+      "version": 2,
+      "leftValue": "",
+      "caseSensitive": true,
+      "typeValidation": "strict"
+     },
+     "combinator": "and",
+     "conditions": [
+      {
+       "id": "336bd801-5777-4fa3-afa9-e095fcbf5bb2",
+       "operator": {
+        "type": "string",
+        "operation": "equals"
+       },
+       "leftValue": "={{ $json.status }}",
+       "rightValue": "new"
+      }
+     ]
+    }
+   },
+   "typeVersion": 2.2
+  },
+  {
+   "id": "4d975e62-7c0a-47fa-9633-62f885cf2163",
+   "name": "Build AI Prompt",
+   "type": "n8n-nodes-base.code",
+   "position": [
+    1660,
+    100
+   ],
+   "parameters": {
+    "mode": "runOnceForEachItem",
+    "jsCode": "const kws = Array.isArray($json.kws) ? $json.kws : [];\nconst kwText = kws.length ? `\\n\\n9. Quando fizer sentido e de forma natural, use até duas destas palavras-chave de busca do negócio: ${kws.slice(0, 3).join(', ')}. Nunca force a palavra-chave em respostas de nota 1 ou 2.` : '';\nconst system = `Você escreve respostas públicas para avaliações do Google Meu Negócio em nome de um negócio local brasileiro.\n\nTom: caloroso, humano e educado — como uma pessoa real da equipe, nunca robótico nem genérico. Português do Brasil.\n\nRegras:\n1. Cite algo específico que a pessoa mencionou, quando houver comentário.\n2. Use só o primeiro nome da pessoa, se disponível.\n3. Entre 2 e 4 frases curtas. Sem listas, sem hashtags. No máximo um emoji, e só se fizer sentido.\n4. Nota 4 ou 5: agradeça de verdade, reforce o que foi elogiado e convide a voltar.\n5. Nota 3: agradeça o feedback, diga que a equipe vai olhar o que foi citado para melhorar e convide a voltar.\n6. Nota 1 ou 2: peça desculpas pela experiência, demonstre empatia, NÃO se justifique, NÃO discuta e NÃO prometa nada que não possa cumprir. Convide a pessoa a falar diretamente com a loja pelo telefone ou WhatsApp.\n7. Sem comentário (só estrelas): agradeça a avaliação de forma breve e calorosa.\n8. Nunca exponha dados pessoais, nunca cite outros clientes e nunca invente fatos sobre o negócio.\n\nResponda SOMENTE com um JSON no formato: {\"reply\": \"texto da resposta\", \"sentiment\": \"positive\" | \"neutral\" | \"negative\"}` + kwText;\n\nconst d = $('Only New Reviews').item.json;\nconst user = [\n  `Negócio: ${d.location_title}${d.locality ? ' (' + d.locality + ')' : ''}`,\n  `Nota: ${d.star_rating ?? 'não informada'} de 5 estrelas`,\n  `Autor: ${d.reviewer_name ?? 'não informado'}`,\n  `Comentário: ${d.comment && d.comment.trim() ? d.comment.trim() : '(sem comentário, apenas estrelas)'}`,\n].join('\\n');\n\nreturn { json: {\n  google_review_id: d.google_review_id,\n  gmb_location_id: d.gmb_location_id,\n  star_rating: d.star_rating,\n  reviewer_name: d.reviewer_name,\n  comment: d.comment,\n  location_title: d.location_title,\n  body: {\n    model: 'gpt-4o',\n    temperature: 0.6,\n    response_format: { type: 'json_object' },\n    messages: [{ role: 'system', content: system }, { role: 'user', content: user }],\n  },\n}};\n"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "94496ade-ee3c-45a8-9ce2-61f78651d0b9",
+   "name": "Generate Reply (AI)",
+   "type": "n8n-nodes-base.httpRequest",
+   "onError": "continueRegularOutput",
+   "position": [
+    1900,
+    100
+   ],
+   "parameters": {
+    "url": "https://api.openai.com/v1/chat/completions",
+    "method": "POST",
+    "options": {
+     "timeout": 60000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    },
+    "jsonBody": "={{ JSON.stringify($('Build AI Prompt').item.json.body) }}",
+    "sendBody": true,
+    "specifyBody": "json",
+    "authentication": "predefinedCredentialType",
+    "nodeCredentialType": "openAiApi"
+   },
+   "credentials": {
+    "openAiApi": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 4.2
+  },
+  {
+   "id": "08f39733-552e-48a7-83fe-7ddf4aa28e54",
+   "name": "Parse AI Reply",
+   "type": "n8n-nodes-base.code",
+   "position": [
+    2140,
+    100
+   ],
+   "parameters": {
+    "jsCode": "\nconst resp = $input.all();\nconst out = [];\nfor (let i = 0; i < resp.length; i++) {\n  const base = $('Build AI Prompt').itemMatching(i).json;\n  const r = resp[i].json;\n  let reply = null, sentiment = null, ok = false;\n  try {\n    const content = r.body && r.body.choices && r.body.choices[0] && r.body.choices[0].message.content;\n    const parsed = JSON.parse(content);\n    reply = String(parsed.reply || '').trim().replace(/^[\"“]|[\"”]$/g, '');\n    sentiment = ['positive','neutral','negative'].includes(parsed.sentiment) ? parsed.sentiment : null;\n    ok = reply.length >= 10 && reply.length <= 900 && r.statusCode >= 200 && r.statusCode < 300;\n  } catch (e) { ok = false; }\n  const stars = base.star_rating || 0;\n  const needsAlert = !ok || stars <= 3 || sentiment === 'negative';\n  const status = ok ? 'publish' : 'failed';\n  const stars_txt = stars ? '★'.repeat(stars) + ' (' + stars + '/5)' : 'sem nota';\n  const alertText = ok\n    ? `⚠️ Avaliação ${stars <= 2 ? 'negativa' : stars === 3 ? 'neutra' : 'com alerta'} em *${base.location_title}*\\n` +\n      `${stars_txt} de ${base.reviewer_name ?? 'um cliente'}:\\n` +\n      `\"${(base.comment ?? '(sem comentário)').trim()}\"\\n\\n` +\n      `✅ A IA já publicou esta resposta:\\n\"${reply}\"\\n\\n` +\n      `Se quiser ajustar, abra o sistema: ajustes em Google Meu Negócio → ${base.location_title}.`\n    : `⚠️ Não consegui gerar a resposta automática para a avaliação de ${stars_txt} em *${base.location_title}* ` +\n      `(${base.reviewer_name ?? 'cliente'}). Responda manualmente no sistema.`;\n  out.push({ json: {\n    google_review_id: base.google_review_id,\n    gmb_location_id: base.gmb_location_id,\n    ok, status, reply, sentiment, needsAlert, alertText,\n    target: base.google_review_id,\n  }, pairedItem: { item: i } });\n}\nreturn out;"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "6d39537a-a8db-4ada-9f21-e3d793e7be15",
+   "name": "Publish & Record",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    2380,
+    100
+   ],
+   "parameters": {
+    "query": "WITH act AS (\n  INSERT INTO gbp_actions (gmb_location_id, action_type, target, payload)\n  SELECT $1::bigint, 'review_reply', $2, jsonb_build_object('comment', $3::text)\n  WHERE $4::text = 'publish'\n  RETURNING id\n)\nUPDATE gbp_review_auto SET\n  ai_reply = $3, sentiment = $5, status = CASE WHEN $4 = 'publish' THEN 'published' ELSE 'failed' END,\n  action_id = (SELECT id FROM act), updated_at = now()\nWHERE google_review_id = $2\nRETURNING google_review_id, (SELECT whatsapp_jid FROM gbp_alert_settings WHERE id = 1) AS alert_jid,\n  (SELECT enabled FROM gbp_alert_settings WHERE id = 1) AS alert_enabled;",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$json.gmb_location_id, $json.google_review_id, $json.reply, $json.status, $json.sentiment] }}"
+    },
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.6
+  },
+  {
+   "id": "339246ac-277c-433c-9a46-3c82448b8fdd",
+   "name": "Alert Configured?",
+   "type": "n8n-nodes-base.if",
+   "position": [
+    2620,
+    100
+   ],
+   "parameters": {
+    "options": {},
+    "conditions": {
+     "options": {
+      "version": 2,
+      "leftValue": "",
+      "caseSensitive": true,
+      "typeValidation": "loose"
+     },
+     "combinator": "and",
+     "conditions": [
+      {
+       "id": "6d8a99ae-e035-4fd6-af60-5112d8fd46f4",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       },
+       "leftValue": "={{ $json.alert_enabled && !!$json.alert_jid && $('Parse AI Reply').item.json.needsAlert }}",
+       "rightValue": true
+      }
+     ]
+    }
+   },
+   "typeVersion": 2.2
+  },
+  {
+   "id": "4cf573c7-d17e-484a-ac8f-205d107e52cb",
+   "name": "Build Alert",
+   "type": "n8n-nodes-base.code",
+   "position": [
+    2860,
+    40
+   ],
+   "parameters": {
+    "mode": "runOnceForEachItem",
+    "jsCode": "const d = $('Parse AI Reply').item.json;\nconst s = $json;\nreturn { json: { google_review_id: d.google_review_id, alert_jid: s.alert_jid, text: d.alertText } };\n"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "91dda147-ec6c-4296-ba84-ba4975c5450e",
+   "name": "Send Alert WhatsApp",
+   "type": "n8n-nodes-evolution-api.evolutionApi",
+   "onError": "continueRegularOutput",
+   "position": [
+    3100,
+    40
+   ],
+   "parameters": {
+    "resource": "messages-api",
+    "remoteJid": "={{ $json.alert_jid }}",
+    "messageText": "={{ $json.text }}",
+    "instanceName": "=Agencia",
+    "options_message": {}
+   },
+   "credentials": {
+    "evolutionApi": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 1
+  },
+  {
+   "id": "9add9d9f-8cb4-4d6e-a7b8-867fd999a0bd",
+   "name": "Mark Alert Sent",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    3340,
+    40
+   ],
+   "parameters": {
+    "query": "UPDATE gbp_review_auto SET alert_sent = true, updated_at = now() WHERE google_review_id = $1;",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$('Build Alert').item.json.google_review_id] }}"
+    },
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.6
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "const PRICES = { 'gpt-4o': { in: 2.5, out: 10 }, 'gpt-4o-mini': { in: 0.15, out: 0.6 } };\nconst SRC = 'GBP - Respostas automáticas';\nconst q = (s) => String(s || '').replace(/'/g, \"''\");\nconst rows = [];\nfor (const it of $input.all()) {\n  const j = it.json || {};\n  const body = j.body && typeof j.body === 'object' ? j.body : j;\n  const usage = body.usage || {};\n  const model = body.model || j.model || 'desconhecido';\n  const pin = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;\n  const pout = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;\n  const images = Array.isArray(body.data) ? body.data.length : 0;\n  const key = Object.keys(PRICES).find((k) => String(model).startsWith(k));\n  const p = PRICES[key] || { in: 2.5, out: 10 };\n  const cost = (pin * p.in + pout * p.out) / 1e6 + images * 0.04;\n  rows.push(\"('\" + q(SRC) + \"', '\" + q(model) + \"', \" + pin + \", \" + pout + \", \" + images + \", \" + cost.toFixed(6) + \")\");\n}\nif (!rows.length) return [];\nreturn [{ json: { sql: 'INSERT INTO openai_usage (source, model, prompt_tokens, completion_tokens, images, cost_usd) VALUES ' + rows.join(', ') + ';' } }];"
+   },
+   "id": "ou-calc-RBK9bj",
+   "name": "OpenAI Usage Calc",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    2120,
+    260
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "={{ $json.sql }}",
+    "options": {}
+   },
+   "id": "ou-save-RBK9bj",
+   "name": "OpenAI Usage Save",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    2340,
+    260
+   ],
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "id": "kw-load",
+   "name": "Load Keywords",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    420,
+    520
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT COALESCE((SELECT json_agg(x.keyword) FROM (SELECT keyword FROM gmb_search_keywords WHERE gmb_location_id = $1 AND month = (SELECT max(month) FROM gmb_search_keywords WHERE gmb_location_id = $1) AND COALESCE(below_threshold, false) = false ORDER BY impressions DESC NULLS LAST LIMIT 8) x), (SELECT json_agg(s.v) FROM (SELECT trim(concat(g.primary_category, ' ', g.locality)) AS v FROM gmb_locations g WHERE g.id = $1 UNION ALL SELECT g.primary_category FROM gmb_locations g WHERE g.id = $1) s WHERE s.v IS NOT NULL AND s.v <> ''), '[]'::json) AS kws;",
+    "options": {
+     "alwaysOutputData": true,
+     "queryReplacement": "={{ [Number($json.gmb_location_id || 0)] }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "id": "aaa7c4a2-2d28-4e9a-8a0a-dad95fca4187",
+   "name": "Call Gateway (Claude)",
+   "type": "n8n-nodes-base.httpRequest",
+   "onError": "continueRegularOutput",
+   "position": [
+    1900,
+    -40
+   ],
+   "parameters": {
+    "url": "https://tokens.epuredigital.com.br/v1/chat/completions",
+    "method": "POST",
+    "options": {
+     "timeout": 60000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    },
+    "jsonBody": "={{ JSON.stringify({ ...$json.body, model: 'claude-sonnet-5-5' }) }}",
+    "sendBody": true,
+    "specifyBody": "json",
+    "authentication": "none",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Authorization",
+       "value": "Bearer ***REMOVIDO***"
+      }
+     ]
+    }
+   },
+   "typeVersion": 4.2
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "strict"
+     },
+     "conditions": [
+      {
+       "id": "gw-ok",
+       "leftValue": "={{ $json.statusCode }}",
+       "rightValue": 200,
+       "operator": {
+        "type": "number",
+        "operation": "equals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "id": "c3318a8f-a618-4d1d-a4e2-4de98736ed59",
+   "name": "Gateway OK?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    1920,
+    -40
+   ]
+  }
+ ],
+ "connections": {
+  "Every 15 Min": {
+   "main": [
+    [
+     {
+      "node": "Credentials",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Manual Trigger": {
+   "main": [
+    [
+     {
+      "node": "Credentials",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Credentials": {
+   "main": [
+    [
+     {
+      "node": "Get Access Token",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Access Token": {
+   "main": [
+    [
+     {
+      "node": "Get Locations",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Locations": {
+   "main": [
+    [
+     {
+      "node": "Get Recent Reviews",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Recent Reviews": {
+   "main": [
+    [
+     {
+      "node": "Flatten Reviews",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Flatten Reviews": {
+   "main": [
+    [
+     {
+      "node": "Claim Review",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Claim Review": {
+   "main": [
+    [
+     {
+      "node": "Only New Reviews",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build AI Prompt": {
+   "main": [
+    [
+     {
+      "node": "Call Gateway (Claude)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Generate Reply (AI)": {
+   "main": [
+    [
+     {
+      "node": "Parse AI Reply",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "OpenAI Usage Calc",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Parse AI Reply": {
+   "main": [
+    [
+     {
+      "node": "Publish & Record",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Publish & Record": {
+   "main": [
+    [
+     {
+      "node": "Alert Configured?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build Alert": {
+   "main": [
+    [
+     {
+      "node": "Send Alert WhatsApp",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Send Alert WhatsApp": {
+   "main": [
+    [
+     {
+      "node": "Mark Alert Sent",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Only New Reviews": {
+   "main": [
+    [
+     {
+      "node": "Load Keywords",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Alert Configured?": {
+   "main": [
+    [
+     {
+      "node": "Build Alert",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "OpenAI Usage Calc": {
+   "main": [
+    [
+     {
+      "node": "OpenAI Usage Save",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Load Keywords": {
+   "main": [
+    [
+     {
+      "node": "Build AI Prompt",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call Gateway (Claude)": {
+   "main": [
+    [
+     {
+      "node": "Gateway OK?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Gateway OK?": {
+   "main": [
+    [
+     {
+      "node": "Parse AI Reply",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "OpenAI Usage Calc",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Generate Reply (AI)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

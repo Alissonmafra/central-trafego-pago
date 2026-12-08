@@ -1,0 +1,474 @@
+{
+ "id": "hTWpm6eP7r6abpXh",
+ "name": "GBP AI Runner",
+ "active": true,
+ "nodes": [
+  {
+   "id": "b356f494-a374-47b5-b3d1-0b89d25a718e",
+   "name": "Every Minute",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "position": [
+    -200,
+    260
+   ],
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "minutes",
+       "minutesInterval": 1
+      }
+     ]
+    }
+   },
+   "typeVersion": 1.2
+  },
+  {
+   "id": "97e051fe-7cc9-4484-bcbc-1567a101d074",
+   "name": "Manual Trigger",
+   "type": "n8n-nodes-base.manualTrigger",
+   "position": [
+    -200,
+    100
+   ],
+   "parameters": {},
+   "typeVersion": 1
+  },
+  {
+   "id": "f0244ce5-38ff-4d77-b7f9-6978ba8b402d",
+   "name": "Claim AI Jobs",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    200,
+    180
+   ],
+   "parameters": {
+    "query": "WITH c AS (\n  UPDATE gbp_ai_jobs SET status = 'running'\n  WHERE id IN (SELECT id FROM gbp_ai_jobs WHERE status = 'pending' ORDER BY id LIMIT 5 FOR UPDATE SKIP LOCKED)\n  RETURNING id, gmb_location_id, job_type, payload\n)\nSELECT c.id AS job_id, c.gmb_location_id, c.job_type, c.payload, l.title, l.locality, l.primary_category, l.description AS current_description,\n  coalesce(s.reply_language, 'pt-BR') AS reply_language, coalesce(s.reply_tone, 'amigavel') AS reply_tone, coalesce(s.post_tone, 'amigavel') AS post_tone,\n  coalesce(s.use_emojis, true) AS use_emojis, coalesce(s.use_hashtags, false) AS use_hashtags, coalesce(s.post_length, 'medio') AS post_length\nFROM c JOIN gmb_locations l ON l.id = c.gmb_location_id LEFT JOIN gbp_location_settings s ON s.gmb_location_id = c.gmb_location_id;",
+    "options": {},
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.6
+  },
+  {
+   "id": "394ea3a5-19a4-4432-a90c-9267ee5a4b0a",
+   "name": "Build AI Request",
+   "type": "n8n-nodes-base.code",
+   "position": [
+    440,
+    180
+   ],
+   "parameters": {
+    "jsCode": "\nconst TONE = { automatico: 'escolha o tom mais adequado ao contexto', amigavel: 'caloroso, próximo e educado', serio: 'formal e objetivo', persuasivo: 'convincente, com uma chamada para ação suave' };\nconst LEN = { curto: 'até 150 caracteres', medio: 'entre 300 e 500 caracteres', longo: 'entre 700 e 1000 caracteres' };\nconst BASE = 'Você escreve conteúdo para um negócio local brasileiro no Google Meu Negócio. Use português do Brasil, linguagem clara e humana, sem clichês. Responda SOMENTE com um JSON válido.';\nconst out = [];\nconst jobsIn = $('Claim AI Jobs').all();\nconst kwIn = $input.all();\nfor (let idx = 0; idx < jobsIn.length; idx++) {\n  const item = jobsIn[idx];\n  const j = item.json;\n  if (!j || !j.job_id) continue;\n  const p = j.payload || {};\n  const kws = kwIn[idx] && Array.isArray(kwIn[idx].json.kws) ? kwIn[idx].json.kws : [];\n  const kwText = kws.length ? ` Palavras-chave de busca do negócio no Google: ${kws.join(', ')}. Use-as de forma natural e variada, no conteúdo que faz sentido, sem repetir a mesma palavra várias vezes e sem frases forçadas.` : '';\n  const biz = `Negócio: ${j.title}${j.locality ? ' (' + j.locality + ')' : ''}${j.primary_category ? ', categoria: ' + j.primary_category : ''}.`;\n  let system = BASE, user = biz, format = {};\n  if (j.job_type === 'review_reply') {\n    system = BASE + ` Escreva a resposta pública a uma avaliação. Tom: ${TONE[j.reply_tone] || TONE.amigavel}. Idioma: ${j.reply_language}. Regras: cite algo específico do comentário; use só o primeiro nome do autor; 2 a 4 frases curtas; nota 4 ou 5 agradeça e convide a voltar; nota 3 agradeça o feedback e diga que vão melhorar o citado; nota 1 ou 2 peça desculpas sem se justificar, sem discutir e convide a falar com a loja. Responda com {\"reply\": \"...\"}.`;\n    user += `\\nNota: ${p.star_rating ?? 'não informada'} de 5\\nAutor: ${p.reviewer_name ?? 'não informado'}\\nComentário: ${p.comment && String(p.comment).trim() ? p.comment : '(sem comentário, apenas estrelas)'}`;\n  } else if (j.job_type === 'post_text' || j.job_type === 'post_improve') {\n    const kind = { novidade: 'uma novidade', oferta: 'uma oferta', evento: 'um evento' }[p.post_type] || 'uma novidade';\n    system = BASE + ` Escreva ${j.job_type === 'post_text' ? 'o texto de uma postagem sobre ' + kind : 'uma versão melhorada do texto de postagem a seguir, mantendo o sentido'}. Tom: ${TONE[j.post_tone] || TONE.amigavel}. Tamanho: ${LEN[j.post_length] || LEN.medio}. ${j.use_emojis ? 'Use no máximo 3 emojis.' : 'Não use emojis.'} ${j.use_hashtags ? 'Termine com 2 ou 3 hashtags relevantes.' : 'Não use hashtags.'} Responda com {\"text\": \"...\"}.`;\n    user += j.job_type === 'post_text' ? `\\nDetalhes informados: ${p.brief || '(nenhum)'}` : `\\nTexto atual: ${p.text || ''}`;\n  } else if (j.job_type === 'post_ideas') {\n    system = BASE + ` Sugira ${p.count || 5} ideias de postagens para o Google Meu Negócio deste negócio, variando entre novidade, oferta e evento. Tom: ${TONE[j.post_tone] || TONE.amigavel}. Responda com {\"ideas\": [{\"title\": \"...\", \"text\": \"...\"}]}.`;\n    user += p.focus ? `\\nFoco informado: ${p.focus}` : '';\n  } else if (j.job_type === 'description') {\n    system = BASE + ' Escreva a descrição do perfil do negócio no Google Meu Negócio: serviços, diferenciais e área de atendimento. No máximo 750 caracteres, sem promoções de preço, sem telefone e sem links. Responda com {\"description\": \"...\"}.';\n    user += `\\nDescrição atual: ${j.current_description || '(vazia)'}\\nInformações extras do negócio: ${p.extra_info || '(nenhuma)'}`;\n  } else if (j.job_type === 'review_insights') {\n    system = BASE + ' Você analisa avaliações de clientes de um negócio local. Responda SOMENTE com JSON válido no formato: {\"positive\": {\"summary\": \"...\", \"highlights3\": [\"...\", \"...\", \"...\"], \"highlights\": [{\"title\": \"...\", \"explanation\": \"...\", \"quotes\": [\"...\"]}]}, \"negative\": {\"summary\": \"...\", \"highlights3\": [\"...\", \"...\", \"...\"], \"highlights\": [{\"title\": \"...\", \"explanation\": \"...\", \"quotes\": [\"...\"]}]}, \"products\": [{\"name\": \"...\", \"attributes\": [\"...\"]}], \"opportunities\": [{\"title\": \"...\", \"benefit\": \"...\"}]}. highlights3 tem SEMPRE exatamente 3 frases curtas (até 15 palavras cada), nesta ordem: em positive, (1) o principal ponto forte citado pelos clientes, (2) um diferencial frente a negócios parecidos, (3) uma recomendação prática para manter esse ponto forte; em negative, (1) a principal queixa citada, (2) um ponto crítico recorrente, (3) uma ação recomendada para resolver. As citações (quotes) devem ser trechos LITERAIS copiados das avaliações recebidas, nunca inventados. Escreva em português do Brasil, sem prometer preços ou promoções.';\n    user += '\\nAvaliações positivas (4 a 5 estrelas):\\n' + ((p.positive || []).join('\\n---\\n') || '(nenhuma)') + '\\n\\nAvaliações negativas (1 a 3 estrelas):\\n' + ((p.negative || []).join('\\n---\\n') || '(nenhuma)');\n  } else if (j.job_type === 'review_charts_explain') {\n    system = BASE + ' Você explica gráficos de avaliações de um negócio local para o dono entender rápido. Para cada gráfico recebido (chave e números), escreva de 2 a 3 frases: o que o gráfico mostra, o que chama a atenção nesses números e uma sugestão prática quando fizer sentido. Não invente números além dos recebidos. Responda SOMENTE com JSON no formato {\"evolucao_quantidade\": \"...\", \"distribuicao_notas\": \"...\", \"evolucao_quantidade_media\": \"...\", \"media_por_periodo\": \"...\", \"votos_positivos\": \"...\", \"respondidas\": \"...\", \"comentarios\": \"...\", \"imagens\": \"...\", \"local_guides\": \"...\"}.';\n    user += '\\nDados de cada gráfico (em JSON): ' + JSON.stringify(p);\n  } else if (j.job_type === 'insights_charts_explain') {\n    system = BASE + ' Você explica gráficos de métricas de desempenho do perfil no Google Meu Negócio (impressões e interações) para o dono entender rápido. Para cada gráfico recebido (chave e números), escreva de 2 a 3 frases: o que o gráfico mostra, o que chama a atenção nesses números e uma sugestão prática quando fizer sentido. Não invente números além dos recebidos. Responda SOMENTE com JSON no formato {\"impressoes_donut\": \"...\", \"evolucao_impressoes\": \"...\", \"interacoes_donut\": \"...\", \"evolucao_interacoes\": \"...\", \"chamadas\": \"...\", \"rotas\": \"...\", \"website\": \"...\", \"dia_semana\": \"...\", \"impressoes_x_interacoes\": \"...\"}.';\n    user += '\\nDados de cada gráfico (em JSON): ' + JSON.stringify(p);\n  } else if (j.job_type === 'translate_reviews') {\n    system = BASE + ' Traduza para português do Brasil cada texto de avaliação recebido, mantendo o sentido e o tom. Responda SOMENTE com JSON: {\"items\": [{\"id\": \"...\", \"text\": \"...\"}]}, com o mesmo id de cada item recebido.';\n    user += '\\nItens:\\n' + JSON.stringify(p.items || []);\n  } else if (j.job_type === 'post_recommendations') {\n    system = BASE + ' Você analisa as postagens recentes de um negócio local no Google Meu Negócio e sugere de 3 a 5 ações práticas para melhorar: frequência ideal, temas de conteúdo, uso de imagens e ofertas. Baseie-se só nos dados recebidos (não invente números). Responda SOMENTE com JSON no formato {\"recommendations\": [{\"title\": \"...\", \"detail\": \"...\"}]}, com 3 a 5 itens.';\n    user += '\\nDados das postagens (em JSON): ' + JSON.stringify(p);\n  } else if (j.job_type === 'post_plan') {\n    system = BASE + ' Data de hoje: ' + new Date().toLocaleDateString('pt-BR') + '. Ao citar datas ou anos, use somente o período atual. Você planeja as postagens do Google Meu Negócio deste cliente para o mês. Meta mínima: ' + (p.target || 8) + ' postagens no mês. Considere as pendências do perfil e o que já foi publicado. Escolha o mix entre novidade, oferta e evento conforme a categoria do negócio. Não crie ofertas, promoções, descontos, preços, datas ou produtos específicos: use só o que estiver nos dados. Se não houver oferta ou evento nos dados, sugira apenas novidades genéricas, sem promessa de desconto. Responda com {\"posts_needed\": número inteiro, \"mix\": {\"novidade\": n, \"oferta\": n, \"evento\": n}, \"priorities\": [\"...\"], \"ideas\": [{\"title\": \"...\", \"text\": \"...\"}]}.';\n    user += '\\nDados do cliente: ' + JSON.stringify(p);\n  } else if (j.job_type === 'instagram_caption_seo') {\n    const kind = { novidade: 'uma novidade', oferta: 'uma oferta', evento: 'um evento' }[p.post_type] || 'uma novidade';\n    system = BASE + ` Voce recebe a legenda de uma postagem do Instagram e precisa reaproveita-la como texto de ${kind} no Google Meu Negocio. Reescreva mantendo a mensagem e as informacoes principais, mas: remova TODAS as hashtags e mencoes (@usuario); remova pedidos como \"siga\", \"compartilhe\", \"salve este post\" ou \"toque no link da bio\", que nao fazem sentido no Google; adapte para uma linguagem natural de SEO local, incluindo com naturalidade o nome da cidade e a categoria do negocio quando fizer sentido. Tom: ${TONE[j.post_tone] || TONE.amigavel}. Tamanho: ${LEN[j.post_length] || LEN.medio}. ${j.use_emojis ? 'Use no maximo 3 emojis.' : 'Nao use emojis.'} Nunca use hashtags, mesmo que o texto original tenha. Responda com {\"text\": \"...\"}.`;\n    user += `\\nLegenda original do Instagram: ${p.caption || '(vazia)'}`;\n  } else {\n    continue;\n  }\n  if (kwText && ['post_text','post_improve','post_ideas','post_plan','review_reply','instagram_caption_seo'].includes(j.job_type)) system += kwText;\n  out.push({ json: { sourceTexts: j.job_type === 'review_insights' ? ((p.positive || []).concat(p.negative || [])) : [], jobId: j.job_id, jobType: j.job_type, locationId: j.gmb_location_id, googleReviewId: p.google_review_id || null,\n    tone: j.job_type === 'review_reply' ? j.reply_tone : null, language: j.job_type === 'review_reply' ? j.reply_language : null,\n    body: { model: 'gpt-4o', temperature: 0.7, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] } } });\n}\nreturn out;"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "84c536e8-14d7-4562-8cea-43eed87e2711",
+   "name": "Call OpenAI",
+   "type": "n8n-nodes-base.httpRequest",
+   "onError": "continueRegularOutput",
+   "position": [
+    680,
+    180
+   ],
+   "parameters": {
+    "url": "https://api.openai.com/v1/chat/completions",
+    "method": "POST",
+    "options": {
+     "timeout": 60000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    },
+    "jsonBody": "={{ JSON.stringify($('Build AI Request').item.json.body) }}",
+    "sendBody": true,
+    "specifyBody": "json",
+    "authentication": "predefinedCredentialType",
+    "nodeCredentialType": "openAiApi"
+   },
+   "credentials": {
+    "openAiApi": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 4.2
+  },
+  {
+   "id": "98d6b9da-8d2c-4c4d-82ba-35f777480403",
+   "name": "Parse AI Result",
+   "type": "n8n-nodes-base.code",
+   "position": [
+    920,
+    180
+   ],
+   "parameters": {
+    "jsCode": "\nconst LIMIT = { review_reply: 900, post_text: 1500, post_improve: 1500, description: 750 };\nconst reqs = $('Build AI Request').all();\nconst resp = $input.all();\nconst out = [];\nfor (let i = 0; i < resp.length; i++) {\n  const req = $('Build AI Request').itemMatching(i).json;\n  const r = resp[i].json;\n  let result = null, error = null;\n  try {\n    if (r.statusCode < 200 || r.statusCode >= 300) throw new Error('OpenAI indisponível (HTTP ' + r.statusCode + ')');\n    const parsed = JSON.parse(r.body.choices[0].message.content);\n    if (req.jobType === 'post_ideas') {\n      const ideas = Array.isArray(parsed.ideas) ? parsed.ideas.slice(0, 10).map((x) => ({ title: String(x.title || '').trim(), text: String(x.text || '').trim() })) : [];\n      if (!ideas.length) throw new Error('A IA não devolveu ideias');\n      result = { ideas };\n    } else if (req.jobType === 'review_insights') {\n      const src = (req.sourceTexts || []).map((t) => String(t).replace(/\\s+/g, ' ').toLowerCase());\n      const clean = (q) => String(q || '').trim();\n      const verified = (arr) => (Array.isArray(arr) ? arr : []).map((x) => {\n        const quotes = (Array.isArray(x && x.quotes) ? x.quotes : []).map(clean).filter((q) => q.length > 0 && src.some((s) => s.includes(q.replace(/\\s+/g, ' ').toLowerCase())));\n        return { title: clean(x && x.title), explanation: clean(x && x.explanation), quotes: quotes.slice(0, 5) };\n      }).filter((h) => h.title);\n      const highlights3 = (arr) => (Array.isArray(arr) ? arr : []).map(clean).filter(Boolean).slice(0, 3);\n      const side = (o) => ({ summary: clean(o && o.summary), highlights3: highlights3(o && o.highlights3), highlights: verified(o && o.highlights).slice(0, 5) });\n      result = {\n        positive: side(parsed.positive),\n        negative: side(parsed.negative),\n        products: (Array.isArray(parsed.products) ? parsed.products : []).slice(0, 10).map((x) => ({ name: clean(x && x.name), attributes: (Array.isArray(x && x.attributes) ? x.attributes : []).map(clean).filter(Boolean).slice(0, 8) })).filter((x) => x.name),\n        opportunities: (Array.isArray(parsed.opportunities) ? parsed.opportunities : []).slice(0, 6).map((x) => ({ title: clean(x && x.title), benefit: clean(x && x.benefit) })).filter((x) => x.title),\n      };\n      if (!result.positive.summary && !result.negative.summary) throw new Error('A IA não devolveu a análise');\n    } else if (req.jobType === 'review_charts_explain') {\n      const keys = [\"evolucao_quantidade\", \"distribuicao_notas\", \"evolucao_quantidade_media\", \"media_por_periodo\", \"votos_positivos\", \"respondidas\", \"comentarios\", \"imagens\", \"local_guides\"];\n      const obj = {};\n      for (const k of keys) { const v = String((parsed && parsed[k]) || '').trim(); if (v) obj[k] = v.length > 400 ? v.slice(0, 400) : v; }\n      if (!Object.keys(obj).length) throw new Error('A IA não devolveu as explicações');\n      result = obj;\n    } else if (req.jobType === 'insights_charts_explain') {\n      const keys = [\"impressoes_donut\", \"evolucao_impressoes\", \"interacoes_donut\", \"evolucao_interacoes\", \"chamadas\", \"rotas\", \"website\", \"dia_semana\", \"impressoes_x_interacoes\"];\n      const obj = {};\n      for (const k of keys) { const v = String((parsed && parsed[k]) || '').trim(); if (v) obj[k] = v.length > 400 ? v.slice(0, 400) : v; }\n      if (!Object.keys(obj).length) throw new Error('A IA não devolveu as explicações');\n      result = obj;\n    } else if (req.jobType === 'translate_reviews') {\n      const list = Array.isArray(parsed.items) ? parsed.items : [];\n      result = { items: list.map((x) => ({ id: String(x && x.id), text: String((x && x.text) || '').trim() })).filter((x) => x.id && x.text) };\n      if (!result.items.length) throw new Error('A IA não devolveu traduções');\n    } else if (req.jobType === 'post_recommendations') {\n      const clean = (q) => String(q || '').trim();\n      const recs = (Array.isArray(parsed.recommendations) ? parsed.recommendations : []).slice(0, 5)\n        .map((x) => ({ title: clean(x && x.title), detail: clean(x && x.detail).slice(0, 400) })).filter((x) => x.title && x.detail);\n      if (!recs.length) throw new Error('A IA não devolveu recomendações');\n      result = { recommendations: recs };\n    } else if (req.jobType === 'post_plan') {\n      const plan = parsed && typeof parsed === 'object' ? parsed : {};\n      const mix = plan.mix && typeof plan.mix === 'object' ? plan.mix : {};\n      const n = (v) => Math.max(0, Math.round(Number(v) || 0));\n      result = {\n        posts_needed: n(plan.posts_needed),\n        mix: { novidade: n(mix.novidade), oferta: n(mix.oferta), evento: n(mix.evento) },\n        priorities: Array.isArray(plan.priorities) ? plan.priorities.slice(0, 10).map((x) => String(x)) : [],\n        ideas: Array.isArray(plan.ideas) ? plan.ideas.slice(0, 10).map((x) => ({ title: String(x.title || '').trim(), text: String(x.text || '').trim() })) : [],\n      };\n      if (!result.posts_needed && !result.ideas.length) throw new Error('A IA não devolveu o plano');\n    } else {\n      const key = req.jobType === 'review_reply' ? 'reply' : req.jobType === 'description' ? 'description' : 'text';\n      let text = String(parsed[key] || '').trim();\n      if (!text) throw new Error('A IA não devolveu texto');\n      const max = LIMIT[req.jobType] || 1500;\n      if (text.length > max) text = text.slice(0, max).replace(/\\s+\\S*$/, '').trim();\n      result = { [key]: text };\n    }\n  } catch (e) { error = String((e && e.message) || e); }\n  out.push({ json: { ok: !error, jobId: req.jobId, jobType: req.jobType, locationId: req.locationId, googleReviewId: req.googleReviewId,\n    tone: req.tone, language: req.language, result: result ? JSON.stringify(result) : null, error,\n    draft: result && result.reply ? result.reply : null }, pairedItem: { item: i } });\n}\nreturn out;"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "8c4c72d5-0b56-4db6-9425-69f5c38c49c5",
+   "name": "AI Result OK?",
+   "type": "n8n-nodes-base.if",
+   "position": [
+    1160,
+    180
+   ],
+   "parameters": {
+    "options": {},
+    "conditions": {
+     "options": {
+      "version": 2,
+      "leftValue": "",
+      "caseSensitive": true,
+      "typeValidation": "loose"
+     },
+     "combinator": "and",
+     "conditions": [
+      {
+       "id": "3636bb69-0cd4-4f2d-86ad-ccec77a6f0f5",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       },
+       "leftValue": "={{ $json.ok }}",
+       "rightValue": true
+      }
+     ]
+    }
+   },
+   "typeVersion": 2.2
+  },
+  {
+   "id": "4c01cff2-594b-4463-8a71-67d8852d835c",
+   "name": "Save AI Result",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    1400,
+    80
+   ],
+   "parameters": {
+    "query": "WITH j AS (\n  UPDATE gbp_ai_jobs SET status = 'done', result = $2::jsonb, finished_at = now() WHERE id = $1\n  RETURNING id\n)\nINSERT INTO gbp_reply_drafts (google_review_id, gmb_location_id, draft, tone, language)\nSELECT $3, $4::bigint, $5, $6, $7 FROM j WHERE $8 = 'review_reply' AND $3 IS NOT NULL\nON CONFLICT (google_review_id) DO UPDATE SET draft = EXCLUDED.draft, tone = EXCLUDED.tone, language = EXCLUDED.language, created_at = now();",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$json.jobId, $json.result, $json.googleReviewId, $json.locationId, $json.draft, $json.tone, $json.language, $json.jobType] }}"
+    },
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.6
+  },
+  {
+   "id": "12ffcc97-50aa-4b8e-970c-fdf91fcf8f09",
+   "name": "Save AI Error",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    1400,
+    280
+   ],
+   "parameters": {
+    "query": "UPDATE gbp_ai_jobs SET status = 'error', error = $2, finished_at = now() WHERE id = $1;",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$json.jobId, $json.error] }}"
+    },
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.6
+  },
+  {
+   "id": "ou-calc-hTWpm6",
+   "name": "OpenAI Usage Calc",
+   "type": "n8n-nodes-base.code",
+   "position": [
+    900,
+    340
+   ],
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "const PRICES = { 'gpt-4o': { in: 2.5, out: 10 }, 'gpt-4o-mini': { in: 0.15, out: 0.6 } };\nconst SRC = 'GBP - Executor de IA';\nconst q = (s) => String(s || '').replace(/'/g, \"''\");\nconst rows = [];\nfor (const it of $input.all()) {\n  const j = it.json || {};\n  const body = j.body && typeof j.body === 'object' ? j.body : j;\n  const usage = body.usage || {};\n  const model = body.model || j.model || 'desconhecido';\n  const pin = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;\n  const pout = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;\n  const images = Array.isArray(body.data) ? body.data.length : 0;\n  const key = Object.keys(PRICES).find((k) => String(model).startsWith(k));\n  const p = PRICES[key] || { in: 2.5, out: 10 };\n  const cost = (pin * p.in + pout * p.out) / 1e6 + images * 0.04;\n  rows.push(\"('\" + q(SRC) + \"', '\" + q(model) + \"', \" + pin + \", \" + pout + \", \" + images + \", \" + cost.toFixed(6) + \")\");\n}\nif (!rows.length) return [];\nreturn [{ json: { sql: 'INSERT INTO openai_usage (source, model, prompt_tokens, completion_tokens, images, cost_usd) VALUES ' + rows.join(', ') + ';' } }];"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "ou-save-hTWpm6",
+   "name": "OpenAI Usage Save",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    1120,
+    340
+   ],
+   "parameters": {
+    "query": "={{ $json.sql }}",
+    "options": {},
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.6
+  },
+  {
+   "id": "kw-load",
+   "name": "Load Keywords",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    420,
+    520
+   ],
+   "parameters": {
+    "query": "SELECT COALESCE((SELECT json_agg(x.keyword) FROM (SELECT keyword FROM gmb_search_keywords WHERE gmb_location_id = $1 AND month = (SELECT max(month) FROM gmb_search_keywords WHERE gmb_location_id = $1) AND COALESCE(below_threshold, false) = false ORDER BY impressions DESC NULLS LAST LIMIT 8) x), (SELECT json_agg(s.v) FROM (SELECT trim(concat(g.primary_category, ' ', g.locality)) AS v FROM gmb_locations g WHERE g.id = $1 UNION ALL SELECT g.primary_category FROM gmb_locations g WHERE g.id = $1) s WHERE s.v IS NOT NULL AND s.v <> ''), '[]'::json) AS kws;",
+    "options": {
+     "alwaysOutputData": true,
+     "queryReplacement": "={{ [Number($json.gmb_location_id || 0)] }}"
+    },
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.6
+  },
+  {
+   "id": "b32cdbb4-fe8f-4688-9555-a959a0951655",
+   "name": "Call Gateway (Claude)",
+   "type": "n8n-nodes-base.httpRequest",
+   "onError": "continueRegularOutput",
+   "position": [
+    680,
+    40
+   ],
+   "parameters": {
+    "url": "https://tokens.epuredigital.com.br/v1/chat/completions",
+    "method": "POST",
+    "options": {
+     "timeout": 60000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    },
+    "jsonBody": "={{ JSON.stringify({ ...$json.body, model: 'claude-sonnet-5-5' }) }}",
+    "sendBody": true,
+    "specifyBody": "json",
+    "authentication": "none",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Authorization",
+       "value": "Bearer ***REMOVIDO***"
+      }
+     ]
+    }
+   },
+   "typeVersion": 4.2
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "strict"
+     },
+     "conditions": [
+      {
+       "id": "gw-ok",
+       "leftValue": "={{ $json.statusCode }}",
+       "rightValue": 200,
+       "operator": {
+        "type": "number",
+        "operation": "equals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "id": "743aaa84-c1b3-4bfd-aac1-5e09dddcfc7a",
+   "name": "Gateway OK?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    700,
+    40
+   ]
+  }
+ ],
+ "connections": {
+  "Every Minute": {
+   "main": [
+    [
+     {
+      "node": "Claim AI Jobs",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Manual Trigger": {
+   "main": [
+    [
+     {
+      "node": "Claim AI Jobs",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Claim AI Jobs": {
+   "main": [
+    [
+     {
+      "node": "Load Keywords",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build AI Request": {
+   "main": [
+    [
+     {
+      "node": "Call Gateway (Claude)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call OpenAI": {
+   "main": [
+    [
+     {
+      "node": "Parse AI Result",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "OpenAI Usage Calc",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Parse AI Result": {
+   "main": [
+    [
+     {
+      "node": "AI Result OK?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "AI Result OK?": {
+   "main": [
+    [
+     {
+      "node": "Save AI Result",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Save AI Error",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "OpenAI Usage Calc": {
+   "main": [
+    [
+     {
+      "node": "OpenAI Usage Save",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Load Keywords": {
+   "main": [
+    [
+     {
+      "node": "Build AI Request",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call Gateway (Claude)": {
+   "main": [
+    [
+     {
+      "node": "Gateway OK?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Gateway OK?": {
+   "main": [
+    [
+     {
+      "node": "Parse AI Result",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "OpenAI Usage Calc",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Call OpenAI",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

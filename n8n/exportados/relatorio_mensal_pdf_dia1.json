@@ -1,0 +1,274 @@
+{
+ "id": "rptMonthlyRun01",
+ "name": "Relatório mensal em PDF (dia 1º)",
+ "active": true,
+ "nodes": [
+  {
+   "id": "7217a327-2915-4156-a96c-50c242796ceb",
+   "name": "Dia 1 às 9h",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "cronExpression",
+       "expression": "0 9 1 * *"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "e5ac4577-9305-4721-aba6-93c9b0cdcf9f",
+   "name": "Clientes pendentes",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    220,
+    0
+   ],
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "SELECT report_client_id FROM v_report_monthly_due ORDER BY report_client_id;",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "4bab1267-fde0-4818-b3b3-1ee0e5f8eb93",
+   "name": "Um cliente por vez",
+   "type": "n8n-nodes-base.splitInBatches",
+   "typeVersion": 3,
+   "position": [
+    330,
+    0
+   ],
+   "parameters": {
+    "batchSize": 1,
+    "options": {}
+   }
+  },
+  {
+   "id": "57177f32-94ab-4826-98ef-481109afdb23",
+   "name": "Esperar 2 a 4 min",
+   "type": "n8n-nodes-base.wait",
+   "typeVersion": 1.1,
+   "position": [
+    770,
+    120
+   ],
+   "parameters": {
+    "resume": "timeInterval",
+    "amount": "={{ 120 + Math.floor(Math.random() * 121) }}",
+    "unit": "seconds"
+   },
+   "webhookId": "186e8b06-292e-4f0d-b99b-2c5b97cf3faf"
+  },
+  {
+   "id": "d94a4c1d-c8ec-4885-ae85-dcf9e7fe4294",
+   "name": "Enviar (um por vez)",
+   "type": "n8n-nodes-base.executeWorkflow",
+   "typeVersion": 1.2,
+   "position": [
+    550,
+    120
+   ],
+   "parameters": {
+    "mode": "each",
+    "options": {
+     "waitForSubWorkflow": true
+    },
+    "workflowId": {
+     "__rl": true,
+     "mode": "id",
+     "value": "rptMonthlyPdf01"
+    }
+   },
+   "onError": "continueRegularOutput"
+  },
+  {
+   "id": "cf43e72a-01cd-48b2-a80d-5e4884fc7ae6",
+   "name": "Resumo",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    660,
+    -120
+   ],
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "SELECT count(*) FILTER (WHERE last_status='sent' AND last_period=(SELECT period_start FROM report_previous_month())) AS enviados, count(*) FILTER (WHERE last_status='failed') AS falhas, string_agg(c.name || ': ' || coalesce(last_error,''), E'\\n') FILTER (WHERE last_status='failed') AS detalhes FROM report_monthly_sends s JOIN report_clients c ON c.id=s.report_client_id WHERE s.is_active;",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "id": "475fc848-b86c-434b-b746-c504e653776e",
+   "name": "Teve falha?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2.2,
+   "position": [
+    880,
+    0
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose",
+      "version": 2
+     },
+     "conditions": [
+      {
+       "id": "f",
+       "leftValue": "={{ Number($json.falhas) }}",
+       "rightValue": 0,
+       "operator": {
+        "type": "number",
+        "operation": "gt"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "looseTypeValidation": true,
+    "options": {}
+   }
+  },
+  {
+   "id": "c180317e-9f2d-4800-82df-a6aa56abbd83",
+   "name": "Avisar Admin",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1100,
+    -50
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "https://evo.example.com/message/sendText/Agencia",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({ number: '5500000000000', text: '⚠️ Relatório mensal em PDF: ' + $json.enviados + ' enviado(s), ' + $json.falhas + ' com falha.\\n\\n' + ($json.detalhes || '') + '\\n\\nReenvie em ads.example.com/relatorios (Envio mensal > Enviar agora).' }) }}",
+    "options": {}
+   },
+   "credentials": {
+    "httpHeaderAuth": {
+     "id": "6Vv3x2CbMJT0jyEx",
+     "name": "Https - Whatsapp - Evo - Agencia"
+    }
+   }
+  }
+ ],
+ "connections": {
+  "Dia 1 às 9h": {
+   "main": [
+    [
+     {
+      "node": "Clientes pendentes",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Clientes pendentes": {
+   "main": [
+    [
+     {
+      "node": "Um cliente por vez",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Um cliente por vez": {
+   "main": [
+    [
+     {
+      "node": "Resumo",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Enviar (um por vez)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Enviar (um por vez)": {
+   "main": [
+    [
+     {
+      "node": "Esperar 2 a 4 min",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Esperar 2 a 4 min": {
+   "main": [
+    [
+     {
+      "node": "Um cliente por vez",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Resumo": {
+   "main": [
+    [
+     {
+      "node": "Teve falha?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Teve falha?": {
+   "main": [
+    [
+     {
+      "node": "Avisar Admin",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1",
+  "timezone": "America/Sao_Paulo"
+ }
+}

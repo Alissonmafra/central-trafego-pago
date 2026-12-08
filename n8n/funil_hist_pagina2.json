@@ -1,0 +1,156 @@
+{
+ "id": "funilHistP2Cliente",
+ "name": "[Funil] Importar histórico Página2 (manual)",
+ "nodes": [
+  {
+   "id": "68cecd55-369c-4760-8eca-9ffe19c9e523",
+   "name": "Executar manualmente",
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {}
+  },
+  {
+   "id": "cebf21ae-ddcd-4246-b89c-29d00d39f633",
+   "name": "Ler Página2",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    220,
+    0
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "ID_DA_PLANILHA",
+     "mode": "list",
+     "cachedResultName": "Prospecção Cliente Exemplo - Sua Agência",
+     "cachedResultUrl": "https://docs.google.com/spreadsheets/d/ID_DA_PLANILHA/edit"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": "Página2",
+     "mode": "name"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "id": "1VNCVyylAbgBXsgK",
+     "name": "Sheets - Sua Agência - Workspace"
+    }
+   }
+  },
+  {
+   "id": "f0dc7cd9-688a-457e-af5a-78a778502e2b",
+   "name": "Normalizar Página2",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    440,
+    0
+   ],
+   "parameters": {
+    "jsCode": "// Página2 (abr–mai): histórico com marcações manuais de reunião/contrato\nconst pick = (o, re) => {\n  for (const [k, v] of Object.entries(o)) if (re.test(k.trim())) return v == null ? '' : String(v).trim();\n  return '';\n};\nconst rows = $input.all().map(i => i.json).filter(r => r.row_number).map(r => ({\n  row_number: r.row_number,\n  date: pick(r, /^data$/i),\n  name: pick(r, /^nome/i),\n  phone: pick(r, /^telefone/i),\n  email: pick(r, /^e-?mail/i),\n  whatsapp: pick(r, /melhor telefone|whatsapp/i),\n  faturamento: pick(r, /faturamento m[eé]dio/i),\n  campanha: pick(r, /^campanha/i),\n  conjunto: pick(r, /^con\\w*unto/i),\n  anuncio: pick(r, /^an[uú]ncio/i),\n  agendou: pick(r, /^agendou/i),\n  fechou: pick(r, /^fechou/i),\n  valor: pick(r, /^valor$/i),\n}));\nreturn [{ json: { rows } }];"
+   }
+  },
+  {
+   "id": "1506960a-7c44-4dfe-9e4f-6c0865568b63",
+   "name": "Salvar p2",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    660,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select funnel_ingest_sheet('p2', $1::jsonb) as linhas",
+    "options": {
+     "queryReplacement": "={{ JSON.stringify($json.rows) }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "afa40491-81e2-4777-bbd7-35a7381b0344",
+   "name": "Consolidar funil",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    880,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select funnel_rebuild() as leads",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  }
+ ],
+ "connections": {
+  "Executar manualmente": {
+   "main": [
+    [
+     {
+      "node": "Ler Página2",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ler Página2": {
+   "main": [
+    [
+     {
+      "node": "Normalizar Página2",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Normalizar Página2": {
+   "main": [
+    [
+     {
+      "node": "Salvar p2",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Salvar p2": {
+   "main": [
+    [
+     {
+      "node": "Consolidar funil",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1"
+ },
+ "pinData": {}
+}

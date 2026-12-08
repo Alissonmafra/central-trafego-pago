@@ -1,0 +1,442 @@
+{
+ "id": "metaResultsHist1",
+ "name": "Meta Ads Results - histórico (manual)",
+ "active": false,
+ "nodes": [
+  {
+   "parameters": {},
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    160
+   ],
+   "id": "manual_trigger",
+   "name": "Manual Trigger"
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT a.meta_account_id, to_char(g, 'YYYY-MM-DD') AS since,\n  to_char(least(g + 49, (now() AT TIME ZONE 'America/Sao_Paulo')::date), 'YYYY-MM-DD') AS until\nFROM ad_accounts a\nCROSS JOIN LATERAL (SELECT generate_series((now() AT TIME ZONE 'America/Sao_Paulo')::date - 400, (now() AT TIME ZONE 'America/Sao_Paulo')::date, interval '50 days')::date AS g) d\nWHERE EXISTS (SELECT 1 FROM campaigns c JOIN campaign_insights_daily i ON i.campaign_id = c.id\n  WHERE c.ad_account_id = a.id AND i.spend > 0 AND i.date >= d.g AND i.date < d.g + 50)\nORDER BY 1, 2;",
+    "options": {}
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    220,
+    0
+   ],
+   "id": "get_accounts",
+   "name": "Get Accounts",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "url": "=https://graph.facebook.com/v21.0/act_{{ $json.meta_account_id }}/insights",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "level",
+       "value": "adset"
+      },
+      {
+       "name": "fields",
+       "value": "campaign_id,adset_id,spend,results,date_start"
+      },
+      {
+       "name": "time_range",
+       "value": "={{ JSON.stringify({since: $json.since, until: $json.until}) }}"
+      },
+      {
+       "name": "time_increment",
+       "value": "1"
+      },
+      {
+       "name": "limit",
+       "value": "300"
+      }
+     ]
+    },
+    "options": {
+     "timeout": 120000,
+     "batching": {
+      "batch": {
+       "batchSize": 3,
+       "batchInterval": 500
+      }
+     },
+     "pagination": {
+      "pagination": {
+       "paginationMode": "responseContainsNextURL",
+       "nextURL": "={{ $response.body.paging && $response.body.paging.next }}",
+       "paginationCompleteWhen": "other",
+       "completeExpression": "={{ !$response.body.paging || !$response.body.paging.next }}",
+       "requestInterval": 250
+      }
+     }
+    }
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    440,
+    0
+   ],
+   "id": "get_results",
+   "name": "Get Results",
+   "credentials": {
+    "httpQueryAuth": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "jsCode": "// Soma os conjuntos de cada campanha por dia e tipo de resultado (assim campanha com conjuntos de\n// objetivos diferentes não volta como \"mixed\"). Indicador sem valor = 0 resultado naquele dia.\nconst agg = new Map();\nfor (const it of $input.all()) {\n  for (const r of (it.json.data || [])) {\n    const list = (r.results || []).filter((x) => x && x.indicator && x.indicator !== 'mixed');\n    list.forEach((x, n) => {\n      const v = (x.values || [])[0];\n      const key = r.campaign_id + '|' + r.date_start + '|' + x.indicator;\n      const cur = agg.get(key) || { c: r.campaign_id, d: r.date_start, i: x.indicator, r: 0, s: 0 };\n      cur.r += v && !isNaN(Number(v.value)) ? Number(v.value) : 0;\n      if (n === 0) cur.s += Number(r.spend || 0);\n      agg.set(key, cur);\n    });\n  }\n}\nconst rows = [...agg.values()].sort((a, b) => (a.c + a.d < b.c + b.d ? -1 : 1));\nconst out = [];\nlet batch = [];\nfor (let k = 0; k < rows.length; k++) {\n  batch.push(rows[k]);\n  const next = rows[k + 1];\n  // nunca separa a mesma campanha/dia em dois lotes\n  if (!next || (batch.length >= 1000 && (next.c !== rows[k].c || next.d !== rows[k].d))) {\n    out.push({ json: { rows: JSON.stringify(batch) } });\n    batch = [];\n  }\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    660,
+    0
+   ],
+   "id": "build_rows",
+   "name": "Build Rows",
+   "alwaysOutputData": true
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "WITH src AS (\n  SELECT c.id AS campaign_id, (x->>'d')::date AS date, x->>'i' AS indicator, max((x->>'r')::numeric) AS results, max((x->>'s')::numeric) AS spend\n  FROM jsonb_array_elements($1::jsonb) x JOIN campaigns c ON c.meta_campaign_id = x->>'c' GROUP BY 1, 2, 3\n), del AS (\n  DELETE FROM campaign_results_daily t USING src\n  WHERE t.campaign_id = src.campaign_id AND t.date = src.date\n    AND NOT EXISTS (SELECT 1 FROM src s2 WHERE s2.campaign_id = t.campaign_id AND s2.date = t.date AND s2.indicator = t.indicator)\n)\nINSERT INTO campaign_results_daily AS t (campaign_id, date, indicator, results, spend)\nSELECT campaign_id, date, indicator, results, spend FROM src\nON CONFLICT (campaign_id, date, indicator) DO UPDATE SET results = EXCLUDED.results, spend = EXCLUDED.spend, updated_at = now();",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$json.rows || '[]'] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    880,
+    0
+   ],
+   "id": "upsert_results",
+   "name": "Upsert Results",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "alwaysOutputData": true
+  },
+  {
+   "parameters": {
+    "jsCode": "// Soma os conjuntos de cada campanha por dia e tipo de resultado (assim campanha com conjuntos de\n// objetivos diferentes não volta como \"mixed\"). Indicador sem valor = 0 resultado naquele dia.\nconst agg = new Map();\nfor (const it of $('Get Results').all()) {\n  for (const r of (it.json.data || [])) {\n    const list = (r.results || []).filter((x) => x && x.indicator && x.indicator !== 'mixed');\n    list.forEach((x, n) => {\n      const v = (x.values || [])[0];\n      const id = r.adset_id;\n      if (!id) return;\n      const key = id + '|' + r.date_start + '|' + x.indicator;\n      const cur = agg.get(key) || { c: id, d: r.date_start, i: x.indicator, r: 0, s: 0 };\n      cur.r += v && !isNaN(Number(v.value)) ? Number(v.value) : 0;\n      if (n === 0) cur.s += Number(r.spend || 0);\n      agg.set(key, cur);\n    });\n  }\n}\nconst rows = [...agg.values()].sort((a, b) => (a.c + a.d < b.c + b.d ? -1 : 1));\nconst out = [];\nlet batch = [];\nfor (let k = 0; k < rows.length; k++) {\n  batch.push(rows[k]);\n  const next = rows[k + 1];\n  // nunca separa a mesma campanha/dia em dois lotes\n  if (!next || (batch.length >= 1000 && (next.c !== rows[k].c || next.d !== rows[k].d))) {\n    out.push({ json: { rows: JSON.stringify(batch) } });\n    batch = [];\n  }\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    660,
+    180
+   ],
+   "id": "build_rows_adset",
+   "name": "Build Rows Adset",
+   "alwaysOutputData": true
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "WITH src AS (\n  SELECT c.id AS adset_id, (x->>'d')::date AS date, x->>'i' AS indicator, max((x->>'r')::numeric) AS results, max((x->>'s')::numeric) AS spend\n  FROM jsonb_array_elements($1::jsonb) x JOIN adsets c ON c.meta_adset_id = x->>'c' GROUP BY 1, 2, 3\n), del AS (\n  DELETE FROM adset_results_daily t USING src\n  WHERE t.adset_id = src.adset_id AND t.date = src.date\n    AND NOT EXISTS (SELECT 1 FROM src s2 WHERE s2.adset_id = t.adset_id AND s2.date = t.date AND s2.indicator = t.indicator)\n)\nINSERT INTO adset_results_daily AS t (adset_id, date, indicator, results, spend)\nSELECT adset_id, date, indicator, results, spend FROM src\nON CONFLICT (adset_id, date, indicator) DO UPDATE SET results = EXCLUDED.results, spend = EXCLUDED.spend, updated_at = now();",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$json.rows || '[]'] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    880,
+    180
+   ],
+   "id": "upsert_adset",
+   "name": "Upsert Adset",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "alwaysOutputData": true
+  },
+  {
+   "parameters": {
+    "url": "=https://graph.facebook.com/v21.0/act_{{ $json.meta_account_id }}/insights",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "level",
+       "value": "ad"
+      },
+      {
+       "name": "fields",
+       "value": "ad_id,spend,results,date_start"
+      },
+      {
+       "name": "time_range",
+       "value": "={{ JSON.stringify({since: $json.since, until: $json.until}) }}"
+      },
+      {
+       "name": "time_increment",
+       "value": "1"
+      },
+      {
+       "name": "limit",
+       "value": "300"
+      }
+     ]
+    },
+    "options": {
+     "timeout": 120000,
+     "batching": {
+      "batch": {
+       "batchSize": 3,
+       "batchInterval": 500
+      }
+     },
+     "pagination": {
+      "pagination": {
+       "paginationMode": "responseContainsNextURL",
+       "nextURL": "={{ $response.body.paging && $response.body.paging.next }}",
+       "paginationCompleteWhen": "other",
+       "completeExpression": "={{ !$response.body.paging || !$response.body.paging.next }}",
+       "requestInterval": 250
+      }
+     }
+    }
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    440,
+    360
+   ],
+   "id": "get_results_ad",
+   "name": "Get Results Ad",
+   "credentials": {
+    "httpQueryAuth": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "jsCode": "// Soma os conjuntos de cada campanha por dia e tipo de resultado (assim campanha com conjuntos de\n// objetivos diferentes não volta como \"mixed\"). Indicador sem valor = 0 resultado naquele dia.\nconst agg = new Map();\nfor (const it of $input.all()) {\n  for (const r of (it.json.data || [])) {\n    const list = (r.results || []).filter((x) => x && x.indicator && x.indicator !== 'mixed');\n    list.forEach((x, n) => {\n      const v = (x.values || [])[0];\n      const id = r.ad_id;\n      if (!id) return;\n      const key = id + '|' + r.date_start + '|' + x.indicator;\n      const cur = agg.get(key) || { c: id, d: r.date_start, i: x.indicator, r: 0, s: 0 };\n      cur.r += v && !isNaN(Number(v.value)) ? Number(v.value) : 0;\n      if (n === 0) cur.s += Number(r.spend || 0);\n      agg.set(key, cur);\n    });\n  }\n}\nconst rows = [...agg.values()].sort((a, b) => (a.c + a.d < b.c + b.d ? -1 : 1));\nconst out = [];\nlet batch = [];\nfor (let k = 0; k < rows.length; k++) {\n  batch.push(rows[k]);\n  const next = rows[k + 1];\n  // nunca separa a mesma campanha/dia em dois lotes\n  if (!next || (batch.length >= 1000 && (next.c !== rows[k].c || next.d !== rows[k].d))) {\n    out.push({ json: { rows: JSON.stringify(batch) } });\n    batch = [];\n  }\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    660,
+    360
+   ],
+   "id": "build_rows_ad",
+   "name": "Build Rows Ad",
+   "alwaysOutputData": true
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "WITH src AS (\n  SELECT c.id AS ad_id, (x->>'d')::date AS date, x->>'i' AS indicator, max((x->>'r')::numeric) AS results, max((x->>'s')::numeric) AS spend\n  FROM jsonb_array_elements($1::jsonb) x JOIN ads c ON c.meta_ad_id = x->>'c' GROUP BY 1, 2, 3\n), del AS (\n  DELETE FROM ad_results_daily t USING src\n  WHERE t.ad_id = src.ad_id AND t.date = src.date\n    AND NOT EXISTS (SELECT 1 FROM src s2 WHERE s2.ad_id = t.ad_id AND s2.date = t.date AND s2.indicator = t.indicator)\n)\nINSERT INTO ad_results_daily AS t (ad_id, date, indicator, results, spend)\nSELECT ad_id, date, indicator, results, spend FROM src\nON CONFLICT (ad_id, date, indicator) DO UPDATE SET results = EXCLUDED.results, spend = EXCLUDED.spend, updated_at = now();",
+    "options": {
+     "queryBatching": "independently",
+     "queryReplacement": "={{ [$json.rows || '[]'] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    880,
+    360
+   ],
+   "id": "upsert_ad",
+   "name": "Upsert Ad",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "alwaysOutputData": true
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT apply_meta_results(400);",
+    "options": {}
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    1100,
+    360
+   ],
+   "id": "aplicar",
+   "name": "Aplicar Resultado",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "executeOnce": true,
+   "alwaysOutputData": true
+  },
+  {
+   "parameters": {
+    "jsCode": "return $('Get Accounts').all();"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    220,
+    360
+   ],
+   "id": "voltar",
+   "name": "Voltar Contas"
+  }
+ ],
+ "connections": {
+  "Manual Trigger": {
+   "main": [
+    [
+     {
+      "node": "Get Accounts",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Accounts": {
+   "main": [
+    [
+     {
+      "node": "Get Results",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Results": {
+   "main": [
+    [
+     {
+      "node": "Build Rows",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build Rows": {
+   "main": [
+    [
+     {
+      "node": "Upsert Results",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Upsert Results": {
+   "main": [
+    [
+     {
+      "node": "Build Rows Adset",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build Rows Adset": {
+   "main": [
+    [
+     {
+      "node": "Upsert Adset",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Upsert Adset": {
+   "main": [
+    [
+     {
+      "node": "Voltar Contas",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Voltar Contas": {
+   "main": [
+    [
+     {
+      "node": "Get Results Ad",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Results Ad": {
+   "main": [
+    [
+     {
+      "node": "Build Rows Ad",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build Rows Ad": {
+   "main": [
+    [
+     {
+      "node": "Upsert Ad",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Upsert Ad": {
+   "main": [
+    [
+     {
+      "node": "Aplicar Resultado",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1",
+  "saveDataSuccessExecution": "none"
+ }
+}

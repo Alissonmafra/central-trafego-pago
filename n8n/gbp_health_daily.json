@@ -1,0 +1,66 @@
+{
+ "id": "gbpHealthDaily01",
+ "name": "GBP Análise diária (refaz a nota dos perfis conectados)",
+ "active": true,
+ "nodes": [
+  {
+   "id": "dab16777-642c-4df8-805f-914fbb200238",
+   "name": "Todo dia 07:40",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "cronExpression",
+       "expression": "40 7 * * *"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "8ad2f920-9c77-4fea-a06b-548f0dbc004c",
+   "name": "Pedir análises",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    240,
+    0
+   ],
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "-- Refaz todo dia a análise do GMN dos perfis conectados (que recebem dados do Google),\n-- só para quem já tem análise e ela tem mais de 20h. O \"GBP Health Refresh\" busca o perfil\n-- atualizado no Google e o \"GBP Health Check Runner\" calcula a nota (uns 3 por minuto).\nINSERT INTO gbp_health_check_jobs (gmb_location_id, job_type)\nSELECT h.gmb_location_id, 'collect_and_evaluate'\nFROM (SELECT DISTINCT ON (gmb_location_id) gmb_location_id, created_at FROM gbp_health_checks ORDER BY gmb_location_id, created_at DESC) h\nWHERE h.created_at < now() - interval '20 hours'\n  AND EXISTS (SELECT 1 FROM gmb_daily_metrics d WHERE d.gmb_location_id = h.gmb_location_id AND d.date > now() - interval '30 days')\n  AND NOT EXISTS (SELECT 1 FROM gbp_health_check_jobs j WHERE j.gmb_location_id = h.gmb_location_id AND j.status IN ('pending', 'running'))\nRETURNING gmb_location_id;",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  }
+ ],
+ "connections": {
+  "Todo dia 07:40": {
+   "main": [
+    [
+     {
+      "node": "Pedir análises",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1",
+  "timezone": "America/Sao_Paulo"
+ }
+}

@@ -1,0 +1,1223 @@
+{
+ "id": "syfXFIIC3XKKEXSQ",
+ "name": "Instagram Organic Sync",
+ "active": true,
+ "nodes": [
+  {
+   "parameters": {},
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    0
+   ],
+   "id": "manual_trigger",
+   "name": "Manual Trigger"
+  },
+  {
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "cronExpression",
+       "expression": "30 6 * * *"
+      }
+     ]
+    }
+   },
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    150
+   ],
+   "id": "daily_schedule",
+   "name": "Daily Schedule"
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "https://graph.facebook.com/v21.0/me/accounts",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "fields",
+       "value": "id,name"
+      },
+      {
+       "name": "limit",
+       "value": "200"
+      }
+     ]
+    },
+    "options": {}
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    300,
+    0
+   ],
+   "id": "get_pages",
+   "name": "Get Pages",
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "fieldToSplitOut": "data"
+   },
+   "type": "n8n-nodes-base.splitOut",
+   "typeVersion": 1,
+   "position": [
+    600,
+    0
+   ],
+   "id": "split_pages",
+   "name": "Split Pages",
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "INSERT INTO facebook_pages (id, name) VALUES ($1, $2)\nON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, updated_at=now();",
+    "options": {
+     "queryReplacement": "={{ [$json.id, $json.name] }}"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    900,
+    0
+   ],
+   "id": "upsert_pages",
+   "name": "Upsert Facebook Pages",
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "SELECT id AS instagram_account_id, instagram_business_id\nFROM instagram_accounts;"
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    300,
+    250
+   ],
+   "id": "get_ig_accounts",
+   "name": "Get Accounts With IG",
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "=https://graph.facebook.com/v21.0/{{$json.instagram_business_id}}",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "fields",
+       "value": "followers_count"
+      }
+     ]
+    },
+    "options": {}
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    600,
+    150
+   ],
+   "id": "get_followers",
+   "name": "Get Followers Count",
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "INSERT INTO instagram_insights_daily (instagram_account_id, date, follower_count)\nSELECT a.id, (CURRENT_DATE - 1)::date, $2\nFROM instagram_accounts a WHERE a.instagram_business_id = $1\nON CONFLICT (instagram_account_id, date) DO UPDATE SET follower_count=EXCLUDED.follower_count;",
+    "options": {
+     "queryReplacement": "={{ [$json.id, $json.followers_count] }}"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    900,
+    150
+   ],
+   "id": "upsert_followers",
+   "name": "Upsert Followers Count",
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "=https://graph.facebook.com/v21.0/{{$json.instagram_business_id}}/insights",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "metric",
+       "value": "reach,profile_views,likes,comments,shares,saves"
+      },
+      {
+       "name": "metric_type",
+       "value": "total_value"
+      },
+      {
+       "name": "period",
+       "value": "day"
+      },
+      {
+       "name": "since",
+       "value": "={{ $now.minus(1,'day').toFormat('yyyy-MM-dd') }}"
+      },
+      {
+       "name": "until",
+       "value": "={{ $now.toFormat('yyyy-MM-dd') }}"
+      }
+     ]
+    },
+    "options": {}
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    600,
+    300
+   ],
+   "id": "get_ig_insights",
+   "name": "Get IG Daily Insights",
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const out = [];\nfor (const item of $input.all()) {\n  const igId = item.json.data && item.json.data[0] ? item.json.data[0].id.split('/')[0] : null;\n  const metrics = {};\n  for (const m of (item.json.data || [])) {\n    metrics[m.name] = m.total_value ? m.total_value.value : null;\n  }\n  out.push({ json: { instagram_business_id: igId, ...metrics } });\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    900,
+    300
+   ],
+   "id": "flatten_ig_insights",
+   "name": "Flatten IG Insights",
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "INSERT INTO instagram_insights_daily (instagram_account_id, date, reach, profile_views, likes, comments, shares, saves, raw)\nSELECT a.id, (CURRENT_DATE - 1)::date, $2, $3, $4, $5, $6, $7, $8::jsonb\nFROM instagram_accounts a WHERE a.instagram_business_id = $1\nON CONFLICT (instagram_account_id, date) DO UPDATE SET\n  reach=EXCLUDED.reach, profile_views=EXCLUDED.profile_views, likes=EXCLUDED.likes,\n  comments=EXCLUDED.comments, shares=EXCLUDED.shares, saves=EXCLUDED.saves, raw=EXCLUDED.raw;",
+    "options": {
+     "queryReplacement": "={{ [$json.instagram_business_id, $json.reach||0, $json.profile_views||0, $json.likes||0, $json.comments||0, $json.shares||0, $json.saves||0, JSON.stringify($json)] }}"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1200,
+    300
+   ],
+   "id": "upsert_ig_insights",
+   "name": "Upsert IG Daily Insights",
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "=https://graph.facebook.com/v21.0/{{$json.instagram_business_id}}/insights",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "metric",
+       "value": "follower_demographics"
+      },
+      {
+       "name": "period",
+       "value": "lifetime"
+      },
+      {
+       "name": "metric_type",
+       "value": "total_value"
+      },
+      {
+       "name": "breakdown",
+       "value": "age,gender"
+      }
+     ]
+    },
+    "options": {}
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    600,
+    450
+   ],
+   "id": "get_ig_demographics",
+   "name": "Get IG Demographics",
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const out = [];\nfor (const item of $input.all()) {\n  const d = item.json.data && item.json.data[0];\n  if (!d) continue;\n  const igId = d.id.split('/')[0];\n  const breakdowns = d.total_value && d.total_value.breakdowns ? d.total_value.breakdowns : [];\n  for (const b of breakdowns) {\n    for (const r of (b.results || [])) {\n      out.push({ json: { instagram_business_id: igId, age: r.dimension_values[0], gender: r.dimension_values[1], value: r.value } });\n    }\n  }\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    900,
+    450
+   ],
+   "id": "flatten_demographics",
+   "name": "Flatten Demographics",
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "INSERT INTO instagram_demographics (instagram_account_id, snapshot_date, age, gender, value)\nSELECT a.id, CURRENT_DATE, $2, $3, $4\nFROM instagram_accounts a WHERE a.instagram_business_id = $1\nON CONFLICT (instagram_account_id, snapshot_date, age, gender) DO UPDATE SET value=EXCLUDED.value;",
+    "options": {
+     "queryReplacement": "={{ [$json.instagram_business_id, $json.age, $json.gender, $json.value] }}"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1200,
+    450
+   ],
+   "id": "upsert_demographics",
+   "name": "Upsert Demographics",
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "SELECT id, facebook_page_id\nFROM report_client_instagram\nWHERE instagram_account_id IS NULL;"
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    300,
+    600
+   ],
+   "id": "get_pending_resolution",
+   "name": "Get Pending IG Resolution",
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "=https://graph.facebook.com/v21.0/{{$json.facebook_page_id}}",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "fields",
+       "value": "instagram_business_account"
+      }
+     ]
+    },
+    "options": {}
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    600,
+    600
+   ],
+   "id": "resolve_ig_account",
+   "name": "Resolve IG Business Account",
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const out = [];\nfor (const item of $input.all()) {\n  const igId = item.json.instagram_business_account && item.json.instagram_business_account.id;\n  if (igId) out.push({ json: { page_id: item.json.id, ig_id: igId } });\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    900,
+    600
+   ],
+   "id": "filter_resolved",
+   "name": "Filter Resolved",
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "=https://graph.facebook.com/v21.0/{{$json.ig_id}}",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "fields",
+       "value": "username"
+      }
+     ]
+    },
+    "options": {}
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1200,
+    600
+   ],
+   "id": "get_ig_username",
+   "name": "Get IG Username",
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "WITH ia AS (\n  INSERT INTO instagram_accounts (instagram_business_id, username)\n  VALUES ($2, $3)\n  ON CONFLICT (instagram_business_id) DO UPDATE SET username=EXCLUDED.username, updated_at=now()\n  RETURNING id\n)\nUPDATE report_client_instagram SET instagram_account_id = (SELECT id FROM ia)\nWHERE facebook_page_id=$1;",
+    "options": {
+     "queryReplacement": "={{ [$('Filter Resolved').item.json.page_id, $('Filter Resolved').item.json.ig_id, $json.username || null] }}"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1500,
+    600
+   ],
+   "id": "update_resolved_ig",
+   "name": "Update Resolved IG",
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "=https://graph.facebook.com/v21.0/{{$json.instagram_business_id}}/media",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "fields",
+       "value": "id,caption,media_type,media_url,thumbnail_url,timestamp,permalink"
+      },
+      {
+       "name": "limit",
+       "value": "50"
+      }
+     ]
+    },
+    "options": {}
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    300,
+    750
+   ],
+   "id": "get_media",
+   "name": "Get Recent Media",
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "fieldToSplitOut": "data"
+   },
+   "type": "n8n-nodes-base.splitOut",
+   "typeVersion": 1,
+   "position": [
+    600,
+    750
+   ],
+   "id": "split_media",
+   "name": "Split Media",
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "=https://graph.facebook.com/v21.0/{{$json.id}}/insights",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "metric",
+       "value": "views,reach,likes,comments,saved,shares,total_interactions"
+      }
+     ]
+    },
+    "options": {}
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    900,
+    750
+   ],
+   "id": "get_media_insights",
+   "name": "Get Media Insights",
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const src = $('Split Media').item.json;\nconst acc = $('Get Accounts With IG').item.json;\nconst metrics = {};\nfor (const m of ($json.data || [])) {\n  metrics[m.name] = m.values && m.values[0] ? m.values[0].value : null;\n}\nconst hasMetrics = Object.keys(metrics).length > 0;\nreturn { json: { ...src, ...metrics, instagram_business_id: acc.instagram_business_id, has_metrics: hasMetrics } };",
+    "mode": "runOnceForEachItem"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1200,
+    750
+   ],
+   "id": "flatten_media_insights",
+   "name": "Flatten Media Insights",
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "INSERT INTO instagram_posts (instagram_account_id, meta_media_id, caption, media_type, thumbnail_url, media_url, permalink, posted_at, views, reach, likes, comments, saved, shares, total_interactions, raw)\nSELECT a.id, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9, $10, $11, $12, $13, $14, $15, $16::jsonb\nFROM instagram_accounts a WHERE a.instagram_business_id = $1\nON CONFLICT (instagram_account_id, meta_media_id) DO UPDATE SET\n  -- thumbnail_url/media_url do Meta sao links assinados de curta duracao (expiram em\n  -- 24-48h) -- precisam ser atualizados TODA vez que o post e re-buscado, independente\n  -- da trava de estatisticas do $17 (achado real, 2026-09-12: imagens quebradas no\n  -- relatorio por link expirado nunca renovado).\n  thumbnail_url=EXCLUDED.thumbnail_url, media_url=EXCLUDED.media_url,\n  views=CASE WHEN $17 THEN EXCLUDED.views ELSE instagram_posts.views END,\n  reach=CASE WHEN $17 THEN EXCLUDED.reach ELSE instagram_posts.reach END,\n  likes=CASE WHEN $17 THEN EXCLUDED.likes ELSE instagram_posts.likes END,\n  comments=CASE WHEN $17 THEN EXCLUDED.comments ELSE instagram_posts.comments END,\n  saved=CASE WHEN $17 THEN EXCLUDED.saved ELSE instagram_posts.saved END,\n  shares=CASE WHEN $17 THEN EXCLUDED.shares ELSE instagram_posts.shares END,\n  total_interactions=CASE WHEN $17 THEN EXCLUDED.total_interactions ELSE instagram_posts.total_interactions END,\n  raw=CASE WHEN $17 THEN EXCLUDED.raw ELSE instagram_posts.raw END, updated_at=now();",
+    "options": {
+     "queryReplacement": "={{ [$json.instagram_business_id, $json.id, $json.caption || null, $json.media_type || null, $json.thumbnail_url || null, $json.media_url || null, $json.permalink || null, $json.timestamp, $json.views||0, $json.reach||0, $json.likes||0, $json.comments||0, $json.saved||0, $json.shares||0, $json.total_interactions||0, JSON.stringify($json), $json.has_metrics] }}",
+     "queryBatching": "independently"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1500,
+    750
+   ],
+   "id": "upsert_post",
+   "name": "Upsert Post",
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "=https://graph.facebook.com/v21.0/{{$json.instagram_business_id}}/stories",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "fields",
+       "value": "id,media_type,timestamp,media_url"
+      }
+     ]
+    },
+    "options": {
+     "batching": {
+      "batch": {
+       "batchSize": 10,
+       "batchInterval": 300
+      }
+     },
+     "timeout": 30000
+    }
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    300,
+    900
+   ],
+   "id": "get_stories",
+   "name": "Get Active Stories",
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "fieldToSplitOut": "data"
+   },
+   "type": "n8n-nodes-base.splitOut",
+   "typeVersion": 1,
+   "position": [
+    600,
+    900
+   ],
+   "id": "split_stories",
+   "name": "Split Stories",
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "=https://graph.facebook.com/v21.0/{{$('Split Stories').item.json.id}}/insights",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "metric",
+       "value": "views,reach,replies,navigation,profile_visits,shares,total_interactions"
+      }
+     ]
+    },
+    "options": {
+     "batching": {
+      "batch": {
+       "batchSize": 10,
+       "batchInterval": 300
+      }
+     },
+     "timeout": 30000
+    }
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1050,
+    900
+   ],
+   "id": "get_story_insights",
+   "name": "Get Story Insights",
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const src = $('Split Stories').item.json;\nconst acc = $('Get Accounts With IG').item.json;\nconst metrics = {};\nfor (const m of ($json.data || [])) {\n  metrics[m.name] = m.values && m.values[0] ? m.values[0].value : null;\n}\nconst hasMetrics = Object.keys(metrics).length > 0;\n// a mídia é baixada depois, uma por vez, pelo fluxo igStoryMedia01\nconst mediaUrl = null;\nreturn { json: { ...src, ...metrics, instagram_business_id: acc.instagram_business_id, media_url: mediaUrl, has_metrics: hasMetrics } };",
+    "mode": "runOnceForEachItem"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1350,
+    900
+   ],
+   "id": "flatten_story_insights",
+   "name": "Flatten Story Insights",
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "INSERT INTO instagram_stories (instagram_account_id, meta_story_id, snapshot_date, media_type, posted_at, views, reach, replies, navigation, profile_visits, shares, total_interactions, media_url, raw)\nSELECT a.id, $2, CURRENT_DATE, $3, $4::timestamptz, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb\nFROM instagram_accounts a WHERE a.instagram_business_id = $1\nON CONFLICT (instagram_account_id, meta_story_id, snapshot_date) DO UPDATE SET\n  views=CASE WHEN $14 THEN EXCLUDED.views ELSE instagram_stories.views END,\n  reach=CASE WHEN $14 THEN EXCLUDED.reach ELSE instagram_stories.reach END,\n  replies=CASE WHEN $14 THEN EXCLUDED.replies ELSE instagram_stories.replies END,\n  navigation=CASE WHEN $14 THEN EXCLUDED.navigation ELSE instagram_stories.navigation END,\n  profile_visits=CASE WHEN $14 THEN EXCLUDED.profile_visits ELSE instagram_stories.profile_visits END,\n  shares=CASE WHEN $14 THEN EXCLUDED.shares ELSE instagram_stories.shares END,\n  total_interactions=CASE WHEN $14 THEN EXCLUDED.total_interactions ELSE instagram_stories.total_interactions END,\n  media_url=COALESCE(EXCLUDED.media_url, instagram_stories.media_url),\n  raw=CASE WHEN $14 THEN EXCLUDED.raw ELSE instagram_stories.raw END;",
+    "options": {
+     "queryReplacement": "={{ [$json.instagram_business_id, $json.id, $json.media_type || null, $json.timestamp, $json.views||0, $json.reach||0, $json.replies||0, $json.navigation||0, $json.profile_visits||0, $json.shares||0, $json.total_interactions||0, $json.media_url || null, JSON.stringify($json), $json.has_metrics] }}",
+     "queryBatching": "independently"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1650,
+    900
+   ],
+   "id": "upsert_story",
+   "name": "Upsert Story",
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "alwaysOutputData": true
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "=https://graph.facebook.com/v21.0/{{$json.instagram_business_id}}/insights",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "metric",
+       "value": "online_followers"
+      },
+      {
+       "name": "period",
+       "value": "lifetime"
+      },
+      {
+       "name": "since",
+       "value": "={{ Math.floor($now.minus(15,'days').toSeconds()) }}"
+      },
+      {
+       "name": "until",
+       "value": "={{ Math.floor($now.toSeconds()) }}"
+      }
+     ]
+    },
+    "options": {}
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    300,
+    820
+   ],
+   "id": "get_online_followers",
+   "name": "Get Online Followers",
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const accounts = $('Get Accounts With IG').all();\nconst items = $input.all();\nconst out = [];\nfor (let i = 0; i < items.length; i++) {\n  const acc = accounts[i] ? accounts[i].json : null;\n  if (!acc) continue;\n  const resp = items[i].json;\n  const metricData = resp.data && resp.data[0];\n  if (!metricData) continue;\n  for (const dayEntry of (metricData.values || [])) {\n    if (!dayEntry.end_time || !dayEntry.value || Object.keys(dayEntry.value).length === 0) continue;\n    const date = dayEntry.end_time.slice(0, 10);\n    for (const [hour, value] of Object.entries(dayEntry.value)) {\n      out.push({ json: { instagram_account_id: acc.instagram_account_id, date, hour: parseInt(hour, 10), value } });\n    }\n  }\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    600,
+    820
+   ],
+   "id": "flatten_online_followers",
+   "name": "Flatten Online Followers",
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "INSERT INTO instagram_online_followers (instagram_account_id, date, hour, value)\nVALUES ($1, $2::date, $3, $4)\nON CONFLICT (instagram_account_id, date, hour) DO UPDATE SET value=EXCLUDED.value;",
+    "options": {
+     "queryReplacement": "={{ [$json.instagram_account_id, $json.date, $json.hour, $json.value] }}",
+     "queryBatching": "independently"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    900,
+    820
+   ],
+   "id": "upsert_online_followers",
+   "name": "Upsert Online Followers",
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "03874fbd-92b1-4503-a80c-340d24386882",
+   "name": "Stories sem midia",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1900,
+    900
+   ],
+   "executeOnce": true,
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "onError": "continueRegularOutput",
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "SELECT DISTINCT meta_story_id AS id FROM instagram_stories\nWHERE media_url IS NULL AND posted_at > now() - interval '24 hours'\nORDER BY 1;",
+    "options": {}
+   }
+  },
+  {
+   "id": "e6e61885-4b2c-4048-8ce4-bae0b1d9569a",
+   "name": "Guardar midia (uma por vez)",
+   "type": "n8n-nodes-base.executeWorkflow",
+   "typeVersion": 1.2,
+   "position": [
+    2120,
+    900
+   ],
+   "onError": "continueRegularOutput",
+   "parameters": {
+    "mode": "each",
+    "options": {
+     "waitForSubWorkflow": true
+    },
+    "workflowId": {
+     "__rl": true,
+     "mode": "id",
+     "value": "igStoryMedia01"
+    }
+   }
+  }
+ ],
+ "connections": {
+  "Manual Trigger": {
+   "main": [
+    [
+     {
+      "node": "Get Pages",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Get Accounts With IG",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Get Pending IG Resolution",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Daily Schedule": {
+   "main": [
+    [
+     {
+      "node": "Get Pages",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Get Accounts With IG",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Get Pending IG Resolution",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Pages": {
+   "main": [
+    [
+     {
+      "node": "Split Pages",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Split Pages": {
+   "main": [
+    [
+     {
+      "node": "Upsert Facebook Pages",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Accounts With IG": {
+   "main": [
+    [
+     {
+      "node": "Get Followers Count",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Get IG Daily Insights",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Get IG Demographics",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Get Recent Media",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Get Active Stories",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Get Online Followers",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Followers Count": {
+   "main": [
+    [
+     {
+      "node": "Upsert Followers Count",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get IG Daily Insights": {
+   "main": [
+    [
+     {
+      "node": "Flatten IG Insights",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Flatten IG Insights": {
+   "main": [
+    [
+     {
+      "node": "Upsert IG Daily Insights",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get IG Demographics": {
+   "main": [
+    [
+     {
+      "node": "Flatten Demographics",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Flatten Demographics": {
+   "main": [
+    [
+     {
+      "node": "Upsert Demographics",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Pending IG Resolution": {
+   "main": [
+    [
+     {
+      "node": "Resolve IG Business Account",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Resolve IG Business Account": {
+   "main": [
+    [
+     {
+      "node": "Filter Resolved",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Filter Resolved": {
+   "main": [
+    [
+     {
+      "node": "Get IG Username",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get IG Username": {
+   "main": [
+    [
+     {
+      "node": "Update Resolved IG",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Recent Media": {
+   "main": [
+    [
+     {
+      "node": "Split Media",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Split Media": {
+   "main": [
+    [
+     {
+      "node": "Get Media Insights",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Media Insights": {
+   "main": [
+    [
+     {
+      "node": "Flatten Media Insights",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Flatten Media Insights": {
+   "main": [
+    [
+     {
+      "node": "Upsert Post",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Active Stories": {
+   "main": [
+    [
+     {
+      "node": "Split Stories",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Split Stories": {
+   "main": [
+    [
+     {
+      "node": "Get Story Insights",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Story Insights": {
+   "main": [
+    [
+     {
+      "node": "Flatten Story Insights",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Flatten Story Insights": {
+   "main": [
+    [
+     {
+      "node": "Upsert Story",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Online Followers": {
+   "main": [
+    [
+     {
+      "node": "Flatten Online Followers",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Flatten Online Followers": {
+   "main": [
+    [
+     {
+      "node": "Upsert Online Followers",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Upsert Story": {
+   "main": [
+    [
+     {
+      "node": "Stories sem midia",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Stories sem midia": {
+   "main": [
+    [
+     {
+      "node": "Guardar midia (uma por vez)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

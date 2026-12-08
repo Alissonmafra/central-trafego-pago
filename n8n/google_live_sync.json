@@ -1,0 +1,503 @@
+{
+ "id": "googleLiveSync01",
+ "name": "Google Ads: status, datas e conversões (de hora em hora)",
+ "active": false,
+ "nodes": [
+  {
+   "id": "gl1",
+   "name": "Manual",
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {}
+  },
+  {
+   "id": "gl2",
+   "name": "De hora em hora",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    220,
+    0
+   ],
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "cronExpression",
+       "expression": "15 * * * *"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "gl3",
+   "name": "Credentials",
+   "type": "n8n-nodes-base.set",
+   "typeVersion": 3.4,
+   "position": [
+    440,
+    0
+   ],
+   "parameters": {
+    "assignments": {
+     "assignments": "__CRED__"
+    },
+    "options": {}
+   }
+  },
+  {
+   "id": "gl4",
+   "name": "Get Access Token",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    660,
+    0
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "https://oauth2.googleapis.com/token",
+    "sendBody": true,
+    "contentType": "form-urlencoded",
+    "bodyParameters": {
+     "parameters": [
+      {
+       "name": "client_id",
+       "value": "={{ $json.client_id }}"
+      },
+      {
+       "name": "client_secret",
+       "value": "={{ $json.client_secret }}"
+      },
+      {
+       "name": "refresh_token",
+       "value": "={{ $json.refresh_token }}"
+      },
+      {
+       "name": "grant_type",
+       "value": "refresh_token"
+      }
+     ]
+    },
+    "options": {}
+   }
+  },
+  {
+   "id": "gl5",
+   "name": "Contas",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    880,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT id, customer_id, ((now() AT TIME ZONE 'America/Sao_Paulo')::date - 30)::text AS de, (now() AT TIME ZONE 'America/Sao_Paulo')::date::text AS ate FROM google_ads_accounts WHERE is_active AND is_managed ORDER BY id;",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "gl6",
+   "name": "Campanhas",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1100,
+    0
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "=https://googleads.googleapis.com/v25/customers/{{ $('Contas').item.json.customer_id }}/googleAds:search",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Content-Type",
+       "value": "application/json"
+      },
+      {
+       "name": "developer-token",
+       "value": "={{ $('Credentials').first().json.developer_token }}"
+      },
+      {
+       "name": "login-customer-id",
+       "value": "={{ $('Credentials').first().json.mcc_customer_id }}"
+      },
+      {
+       "name": "Authorization",
+       "value": "=Bearer {{ $('Get Access Token').first().json.access_token }}"
+      }
+     ]
+    },
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({query: \"SELECT customer.id, customer.status, campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, campaign.bidding_strategy_type, campaign.primary_status, campaign.primary_status_reasons, campaign.start_date_time, campaign.end_date_time, campaign_budget.amount_micros, campaign_budget.total_amount_micros, campaign_budget.type FROM campaign\"}) }}",
+    "options": {
+     "timeout": 60000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "responseFormat": "json"
+      }
+     }
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 3000
+  },
+  {
+   "id": "gl7",
+   "name": "Grupos",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1320,
+    0
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "=https://googleads.googleapis.com/v25/customers/{{ $('Contas').item.json.customer_id }}/googleAds:search",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Content-Type",
+       "value": "application/json"
+      },
+      {
+       "name": "developer-token",
+       "value": "={{ $('Credentials').first().json.developer_token }}"
+      },
+      {
+       "name": "login-customer-id",
+       "value": "={{ $('Credentials').first().json.mcc_customer_id }}"
+      },
+      {
+       "name": "Authorization",
+       "value": "=Bearer {{ $('Get Access Token').first().json.access_token }}"
+      }
+     ]
+    },
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({query: \"SELECT campaign.id, ad_group.id, ad_group.name, ad_group.status, ad_group.primary_status, ad_group.primary_status_reasons FROM ad_group\"}) }}",
+    "options": {
+     "timeout": 60000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "responseFormat": "json"
+      }
+     }
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 3000
+  },
+  {
+   "id": "gl8",
+   "name": "Anuncios",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1540,
+    0
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "=https://googleads.googleapis.com/v25/customers/{{ $('Contas').item.json.customer_id }}/googleAds:search",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Content-Type",
+       "value": "application/json"
+      },
+      {
+       "name": "developer-token",
+       "value": "={{ $('Credentials').first().json.developer_token }}"
+      },
+      {
+       "name": "login-customer-id",
+       "value": "={{ $('Credentials').first().json.mcc_customer_id }}"
+      },
+      {
+       "name": "Authorization",
+       "value": "=Bearer {{ $('Get Access Token').first().json.access_token }}"
+      }
+     ]
+    },
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({query: \"SELECT campaign.id, ad_group.id, ad_group_ad.ad.id, ad_group_ad.ad.type, ad_group_ad.status, ad_group_ad.primary_status, ad_group_ad.primary_status_reasons, ad_group_ad.policy_summary.approval_status FROM ad_group_ad\"}) }}",
+    "options": {
+     "timeout": 60000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "responseFormat": "json"
+      }
+     }
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 3000
+  },
+  {
+   "id": "gl9",
+   "name": "Conversoes da campanha",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1760,
+    0
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "=https://googleads.googleapis.com/v25/customers/{{ $('Contas').item.json.customer_id }}/googleAds:search",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Content-Type",
+       "value": "application/json"
+      },
+      {
+       "name": "developer-token",
+       "value": "={{ $('Credentials').first().json.developer_token }}"
+      },
+      {
+       "name": "login-customer-id",
+       "value": "={{ $('Credentials').first().json.mcc_customer_id }}"
+      },
+      {
+       "name": "Authorization",
+       "value": "=Bearer {{ $('Get Access Token').first().json.access_token }}"
+      }
+     ]
+    },
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({query: \"SELECT campaign.id, segments.date, segments.conversion_action_name, segments.conversion_action_category, metrics.conversions, metrics.conversions_value FROM campaign WHERE segments.date BETWEEN '\" + $('Contas').first().json.de + \"' AND '\" + $('Contas').first().json.ate + \"' AND metrics.conversions > 0\"}) }}",
+    "options": {
+     "timeout": 60000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "responseFormat": "json"
+      }
+     }
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 3000
+  },
+  {
+   "id": "gl10",
+   "name": "Conversoes do grupo",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1980,
+    0
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "=https://googleads.googleapis.com/v25/customers/{{ $('Contas').item.json.customer_id }}/googleAds:search",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Content-Type",
+       "value": "application/json"
+      },
+      {
+       "name": "developer-token",
+       "value": "={{ $('Credentials').first().json.developer_token }}"
+      },
+      {
+       "name": "login-customer-id",
+       "value": "={{ $('Credentials').first().json.mcc_customer_id }}"
+      },
+      {
+       "name": "Authorization",
+       "value": "=Bearer {{ $('Get Access Token').first().json.access_token }}"
+      }
+     ]
+    },
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({query: \"SELECT campaign.id, ad_group.id, segments.date, segments.conversion_action_name, segments.conversion_action_category, metrics.conversions, metrics.conversions_value FROM ad_group WHERE segments.date BETWEEN '\" + $('Contas').first().json.de + \"' AND '\" + $('Contas').first().json.ate + \"' AND metrics.conversions > 0\"}) }}",
+    "options": {
+     "timeout": 60000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "responseFormat": "json"
+      }
+     }
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 3000
+  },
+  {
+   "id": "gl11",
+   "name": "Gravar",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    2200,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT google_live_sync($1::bigint, $2::jsonb, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb, $7::date, $8::date) AS r;",
+    "options": {
+     "queryReplacement": "={{ [$('Contas').item.json.id, JSON.stringify($('Campanhas').item.json), JSON.stringify($('Grupos').item.json), JSON.stringify($('Anuncios').item.json), JSON.stringify($('Conversoes da campanha').item.json), JSON.stringify($('Conversoes do grupo').item.json), $('Contas').item.json.de, $('Contas').item.json.ate] }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "onError": "continueRegularOutput"
+  }
+ ],
+ "connections": {
+  "Manual": {
+   "main": [
+    [
+     {
+      "node": "Credentials",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "De hora em hora": {
+   "main": [
+    [
+     {
+      "node": "Credentials",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Credentials": {
+   "main": [
+    [
+     {
+      "node": "Get Access Token",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Access Token": {
+   "main": [
+    [
+     {
+      "node": "Contas",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Contas": {
+   "main": [
+    [
+     {
+      "node": "Campanhas",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Campanhas": {
+   "main": [
+    [
+     {
+      "node": "Grupos",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Grupos": {
+   "main": [
+    [
+     {
+      "node": "Anuncios",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Anuncios": {
+   "main": [
+    [
+     {
+      "node": "Conversoes da campanha",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Conversoes da campanha": {
+   "main": [
+    [
+     {
+      "node": "Conversoes do grupo",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Conversoes do grupo": {
+   "main": [
+    [
+     {
+      "node": "Gravar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1",
+  "timezone": "America/Sao_Paulo"
+ },
+ "versionId": "a7d1c8f2-1b7e-4a53-9a41-2411202600a1"
+}

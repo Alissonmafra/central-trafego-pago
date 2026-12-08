@@ -1,0 +1,227 @@
+{
+ "id": "rptMonthlyNow01",
+ "name": "Relatório mensal em PDF (Enviar agora)",
+ "active": true,
+ "nodes": [
+  {
+   "id": "64480348-993e-4ace-899c-a880b133ef7f",
+   "name": "Webhook",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "relatorio-mensal-pdf",
+    "responseMode": "responseNode",
+    "options": {}
+   },
+   "webhookId": "823ca6b4-ad2f-4d58-8b3c-e0cd291207db"
+  },
+  {
+   "id": "26ca8d0a-63f3-437a-bb12-aeb608f09612",
+   "name": "Check Login",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    220,
+    0
+   ],
+   "parameters": {
+    "method": "GET",
+    "url": "https://ads.example.com/api/report_monthly_sends?select=report_client_id&limit=1",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Authorization",
+       "value": "={{ $('Webhook').first().json.headers.authorization || 'Bearer sem-login' }}"
+      }
+     ]
+    },
+    "options": {
+     "timeout": 15000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "25e18856-8da9-4fa3-b0f6-999ad7819793",
+   "name": "Autorizado?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2.2,
+   "position": [
+    440,
+    0
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose",
+      "version": 2
+     },
+     "conditions": [
+      {
+       "id": "a",
+       "leftValue": "={{ $json.statusCode === 200 && Number($('Webhook').first().json.body.report_client_id) > 0 }}",
+       "rightValue": "",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "looseTypeValidation": true,
+    "options": {}
+   }
+  },
+  {
+   "id": "5bc94572-0379-4aa1-8a44-f82a24679676",
+   "name": "Pedido",
+   "type": "n8n-nodes-base.set",
+   "typeVersion": 3.4,
+   "position": [
+    660,
+    -100
+   ],
+   "parameters": {
+    "mode": "raw",
+    "jsonOutput": "={{ JSON.stringify({ report_client_id: Number($('Webhook').first().json.body.report_client_id) }) }}",
+    "options": {}
+   }
+  },
+  {
+   "id": "e0fb6923-4aed-4200-87b5-2bc1c608c8f7",
+   "name": "Enviar",
+   "type": "n8n-nodes-base.executeWorkflow",
+   "typeVersion": 1.2,
+   "position": [
+    880,
+    -100
+   ],
+   "parameters": {
+    "mode": "once",
+    "options": {
+     "waitForSubWorkflow": true
+    },
+    "workflowId": {
+     "__rl": true,
+     "mode": "id",
+     "value": "rptMonthlyPdf01"
+    }
+   },
+   "onError": "continueRegularOutput"
+  },
+  {
+   "id": "54b89a45-6da8-4029-9974-b3d1c43a544f",
+   "name": "Responder",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    1100,
+    -100
+   ],
+   "parameters": {
+    "respondWith": "json",
+    "responseBody": "={{ JSON.stringify({ status: $json.status || 'failed', message: $json.message || ($json.error && $json.error.message) || null }) }}",
+    "options": {}
+   }
+  },
+  {
+   "id": "22823291-111c-431d-b583-27973500a871",
+   "name": "Responder 401",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    660,
+    120
+   ],
+   "parameters": {
+    "respondWith": "json",
+    "responseBody": "={{ JSON.stringify({ error: 'unauthorized' }) }}",
+    "options": {
+     "responseCode": 401
+    }
+   }
+  }
+ ],
+ "connections": {
+  "Webhook": {
+   "main": [
+    [
+     {
+      "node": "Check Login",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Check Login": {
+   "main": [
+    [
+     {
+      "node": "Autorizado?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Autorizado?": {
+   "main": [
+    [
+     {
+      "node": "Pedido",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Responder 401",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Pedido": {
+   "main": [
+    [
+     {
+      "node": "Enviar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Enviar": {
+   "main": [
+    [
+     {
+      "node": "Responder",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

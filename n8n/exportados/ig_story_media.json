@@ -1,0 +1,223 @@
+{
+ "id": "igStoryMedia01",
+ "name": "Instagram - Guardar mídia do story (1 story)",
+ "active": false,
+ "nodes": [
+  {
+   "id": "1d87821f-d44e-45ac-a4df-a4f11e04c92f",
+   "name": "Start",
+   "type": "n8n-nodes-base.executeWorkflowTrigger",
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "inputSource": "passthrough"
+   },
+   "typeVersion": 1.1
+  },
+  {
+   "id": "6a5678e6-ce2d-4d79-9ae1-d5d580b4f630",
+   "name": "Endereco da midia",
+   "type": "n8n-nodes-base.httpRequest",
+   "onError": "continueRegularOutput",
+   "position": [
+    220,
+    0
+   ],
+   "parameters": {
+    "url": "=https://graph.facebook.com/v21.0/{{$json.id}}",
+    "method": "GET",
+    "options": {
+     "timeout": 30000
+    },
+    "sendQuery": true,
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "fields",
+       "value": "media_type,media_url"
+      }
+     ]
+    }
+   },
+   "credentials": {
+    "httpQueryAuth": {
+     "id": "RohCgYdpi4FCzwtU",
+     "name": "Meta Graph API - Sua Agência (auto-refreshed 2026-09-13)"
+    }
+   },
+   "typeVersion": 4.2
+  },
+  {
+   "id": "e84f52fc-dea0-4266-909b-806f17c28247",
+   "name": "Tem midia?",
+   "type": "n8n-nodes-base.if",
+   "position": [
+    440,
+    0
+   ],
+   "parameters": {
+    "options": {},
+    "conditions": {
+     "options": {
+      "version": 2,
+      "leftValue": "",
+      "caseSensitive": true,
+      "typeValidation": "loose"
+     },
+     "combinator": "and",
+     "conditions": [
+      {
+       "id": "c1",
+       "operator": {
+        "type": "string",
+        "operation": "notEmpty",
+        "singleValue": true
+       },
+       "leftValue": "={{ $json.media_url || \"\" }}",
+       "rightValue": ""
+      }
+     ]
+    },
+    "looseTypeValidation": true
+   },
+   "typeVersion": 2.2
+  },
+  {
+   "id": "81aa9741-9dd2-44c0-ab5f-af62f7b58095",
+   "name": "Baixar",
+   "type": "n8n-nodes-base.httpRequest",
+   "position": [
+    660,
+    0
+   ],
+   "parameters": {
+    "url": "={{ $json.media_url }}",
+    "method": "GET",
+    "options": {
+     "timeout": 60000,
+     "response": {
+      "response": {
+       "responseFormat": "file"
+      }
+     }
+    }
+   },
+   "typeVersion": 4.2
+  },
+  {
+   "id": "715bc0e5-d45c-4524-a6b7-d02987aacbb8",
+   "name": "Guardar no MinIO",
+   "type": "n8n-nodes-base.s3",
+   "position": [
+    880,
+    0
+   ],
+   "parameters": {
+    "fileName": "={{ 'stories/' + $('Start').item.json.id + '.' + ($('Endereco da midia').item.json.media_type === 'VIDEO' ? 'mp4' : 'jpg') }}",
+    "operation": "upload",
+    "binaryData": true,
+    "bucketName": "meta-ads-bi",
+    "additionalFields": {},
+    "binaryPropertyName": "data"
+   },
+   "credentials": {
+    "s3": {
+     "id": "i4sxHrOD5DKj7iqP",
+     "name": "MinIO meta-ads-bi"
+    }
+   },
+   "typeVersion": 1
+  },
+  {
+   "id": "7318f771-95ab-4044-8539-17334a3467ef",
+   "name": "Gravar endereco",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    1100,
+    0
+   ],
+   "parameters": {
+    "query": "UPDATE instagram_stories SET media_url = $2, media_type = COALESCE(media_type, $3) WHERE meta_story_id = $1 RETURNING meta_story_id;",
+    "options": {
+     "queryReplacement": "={{ [$('Start').item.json.id, 'https://stres.example.com/meta-ads-bi/stories/' + $('Start').item.json.id + '.' + ($('Endereco da midia').item.json.media_type === 'VIDEO' ? 'mp4' : 'jpg'), $('Endereco da midia').item.json.media_type] }}"
+    },
+    "resource": "database",
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "typeVersion": 2.5
+  }
+ ],
+ "connections": {
+  "Start": {
+   "main": [
+    [
+     {
+      "node": "Endereco da midia",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Baixar": {
+   "main": [
+    [
+     {
+      "node": "Guardar no MinIO",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Tem midia?": {
+   "main": [
+    [
+     {
+      "node": "Baixar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Guardar no MinIO": {
+   "main": [
+    [
+     {
+      "node": "Gravar endereco",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Endereco da midia": {
+   "main": [
+    [
+     {
+      "node": "Tem midia?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "callerPolicy": "workflowsFromSameOwner",
+  "executionOrder": "v1",
+  "saveDataErrorExecution": "none",
+  "saveDataSuccessExecution": "none"
+ }
+}

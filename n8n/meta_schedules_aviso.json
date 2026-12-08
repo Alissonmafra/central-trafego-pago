@@ -1,0 +1,147 @@
+[
+ {
+  "id": "metaSchedAviso001",
+  "name": "Aviso de Vencimento dos Anúncios",
+  "active": true,
+  "settings": {
+   "executionOrder": "v1"
+  },
+  "nodes": [
+   {
+    "parameters": {
+     "rule": {
+      "interval": [
+       {
+        "field": "cronExpression",
+        "expression": "0 8 * * *"
+       }
+      ]
+     }
+    },
+    "type": "n8n-nodes-base.scheduleTrigger",
+    "typeVersion": 1.2,
+    "position": [
+     0,
+     0
+    ],
+    "id": "todo_dia_08h",
+    "name": "Todo Dia 08h"
+   },
+   {
+    "parameters": {},
+    "type": "n8n-nodes-base.manualTrigger",
+    "typeVersion": 1,
+    "position": [
+     0,
+     160
+    ],
+    "id": "manual_trigger",
+    "name": "Manual Trigger"
+   },
+   {
+    "parameters": {
+     "operation": "executeQuery",
+     "query": "SELECT ad_schedule_notice() AS mensagem;",
+     "options": {}
+    },
+    "type": "n8n-nodes-base.postgres",
+    "typeVersion": 2.6,
+    "position": [
+     220,
+     0
+    ],
+    "id": "montar_aviso",
+    "name": "Montar Aviso",
+    "credentials": {
+     "postgres": {
+      "id": "PzqW3Si2oa5ASVHV",
+      "name": "Postgres - meta_ads_bi"
+     }
+    }
+   },
+   {
+    "parameters": {
+     "jsCode": "const m = $input.first().json.mensagem;\nreturn m ? [{ json: { mensagem: m } }] : [];"
+    },
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     440,
+     0
+    ],
+    "id": "tem_aviso",
+    "name": "Tem Aviso"
+   },
+   {
+    "parameters": {
+     "resource": "messages-api",
+     "instanceName": "Agencia",
+     "remoteJid": "120000000000000000@g.us",
+     "messageText": "={{ $json.mensagem }}",
+     "options_message": {}
+    },
+    "type": "n8n-nodes-evolution-api.evolutionApi",
+    "typeVersion": 1,
+    "position": [
+     660,
+     0
+    ],
+    "id": "avisar_no_whatsapp",
+    "name": "Avisar no Grupo",
+    "onError": "continueRegularOutput",
+    "credentials": {
+     "evolutionApi": {
+      "id": "N7mmzP2sS871dsYE",
+      "name": "Evo Sua Agência"
+     }
+    }
+   }
+  ],
+  "connections": {
+   "Todo Dia 08h": {
+    "main": [
+     [
+      {
+       "node": "Montar Aviso",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Manual Trigger": {
+    "main": [
+     [
+      {
+       "node": "Montar Aviso",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Montar Aviso": {
+    "main": [
+     [
+      {
+       "node": "Tem Aviso",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Tem Aviso": {
+    "main": [
+     [
+      {
+       "node": "Avisar no Grupo",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   }
+  }
+ }
+]

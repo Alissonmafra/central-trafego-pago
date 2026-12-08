@@ -1,0 +1,836 @@
+{
+ "name": "[Funil] Leads Cliente Exemplo → CRM → Planilhas",
+ "nodes": [
+  {
+   "id": "59ef8497-89fa-4fe8-8d43-b00d019ca516",
+   "name": "A cada 5 min",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "minutes",
+       "minutesInterval": 5
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "682b1351-8c58-4414-970e-1bab2bc46e10",
+   "name": "Token e anúncios",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    220,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select (select access_token from meta_token_status order by last_checked_at desc nulls last limit 1) as token,\n  coalesce((select json_agg(distinct a.meta_ad_id) from ads a join campaigns c on c.id = a.campaign_id\n            where c.name ilike '%cliente-exemplo%' and c.name ilike '%formul%'\n              and exists (select 1 from ad_insights_daily i where i.ad_id = a.id and i.date >= current_date - 92)), '[]'::json) as ad_ids",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "9ad0376c-492b-4f9f-a788-c9e55d5faa67",
+   "name": "Leads da Meta",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    440,
+    0
+   ],
+   "parameters": {
+    "jsCode": "// Leads do formulário nativo, anúncio por anúncio (a API guarda 90 dias)\nconst { token, ad_ids } = $input.first().json;\nconst leads = [];\nconst errors = [];\nfor (const ad of ad_ids || []) {\n  let url = `https://graph.facebook.com/v21.0/${ad}/leads?fields=id,created_time,ad_id,field_data&limit=100&access_token=${token}`;\n  while (url) {\n    try {\n      const res = await this.helpers.httpRequest({ url, json: true });\n      leads.push(...(res.data || []));\n      url = res.paging && res.paging.next;\n    } catch (e) {\n      errors.push(`${ad}: ${e.message}`);\n      url = null;\n    }\n  }\n}\nif (ad_ids && ad_ids.length && errors.length === ad_ids.length) {\n  throw new Error('Falha ao ler leads da Meta em todos os anúncios: ' + errors[0]);\n}\nreturn [{ json: { leads, errors } }];"
+   }
+  },
+  {
+   "id": "a7b14f7a-ffe3-4f84-a84d-b808c58093b0",
+   "name": "Salvar leads Meta",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    660,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select funnel_ingest_meta($1::jsonb) as leads_meta",
+    "options": {
+     "queryReplacement": "={{ JSON.stringify($json.leads) }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "f1bb92f4-4342-40eb-b136-8d8ad99d33fb",
+   "name": "Negócios do CRM",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    880,
+    0
+   ],
+   "parameters": {
+    "url": "https://crm.destruindometas.com.br/api/v1/deals",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth",
+    "sendQuery": true,
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "limit",
+       "value": "100"
+      }
+     ]
+    },
+    "options": {
+     "pagination": {
+      "pagination": {
+       "parameters": {
+        "parameters": [
+         {
+          "name": "cursor",
+          "value": "={{ $response.body.meta.nextCursor }}"
+         }
+        ]
+       },
+       "paginationCompleteWhen": "other",
+       "completeExpression": "={{ !$response.body.meta.hasMore }}",
+       "limitPagesFetched": true,
+       "maxRequests": 50
+      }
+     }
+    }
+   },
+   "credentials": {
+    "httpHeaderAuth": {
+     "id": "AWzPWfXP2VbSxHlX",
+     "name": "DMhub API - Destruindo Metas"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "id": "6b5d048c-5085-47b6-bc14-535881a7d0a7",
+   "name": "Juntar negócios",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1100,
+    0
+   ],
+   "parameters": {
+    "jsCode": "return [{ json: { deals: $input.all().flatMap(i => i.json.data || []) } }];"
+   }
+  },
+  {
+   "id": "39833ab0-bbee-4194-8943-f233addfee02",
+   "name": "Salvar CRM",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1320,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select funnel_ingest_crm($1::jsonb) as deals",
+    "options": {
+     "queryReplacement": "={{ JSON.stringify($json.deals) }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "a9e51579-e1dd-4947-bdae-79a9f4f4cb4a",
+   "name": "Ler Página1",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    1540,
+    0
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "ID_DA_PLANILHA",
+     "mode": "list",
+     "cachedResultName": "Leads - Formulario Nativo - Cliente Exemplo",
+     "cachedResultUrl": "https://docs.google.com/spreadsheets/d/ID_DA_PLANILHA/edit"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": "gid=0",
+     "mode": "list",
+     "cachedResultName": "Página1"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "id": "1VNCVyylAbgBXsgK",
+     "name": "Sheets - Sua Agência - Workspace"
+    }
+   },
+   "alwaysOutputData": true,
+   "onError": "continueRegularOutput",
+   "executeOnce": true
+  },
+  {
+   "id": "85546a50-92d4-40a9-9455-3d93b64e0f37",
+   "name": "Normalizar p1",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1760,
+    0
+   ],
+   "parameters": {
+    "jsCode": "// Normaliza os cabeçalhos (cada aba tem nomes um pouco diferentes)\nconst pick = (o, re) => {\n  for (const [k, v] of Object.entries(o)) if (re.test(k.trim())) return v == null ? '' : String(v).trim();\n  return '';\n};\nconst rows = $input.all().map(i => i.json).filter(r => r.row_number).map(r => ({\n  row_number: r.row_number,\n  date: pick(r, /^data$/i),\n  name: pick(r, /^nome/i),\n  phone: pick(r, /^telefone/i),\n  email: pick(r, /^e-?mail/i),\n  whatsapp: pick(r, /whatsapp|melhor telefone/i),\n  dono: pick(r, /dono|s[oó]cio/i),\n  faturamento: pick(r, /faturamento/i),\n  campanha: pick(r, /^campanha/i),\n  conjunto: pick(r, /^con\\w*unto/i),\n  anuncio: pick(r, /^an[uú]ncio/i),\n  etapa_crm: pick(r, /^etapa crm$/i),\n}));\nreturn [{ json: { rows } }];"
+   }
+  },
+  {
+   "id": "2555e49f-7142-4652-8bf8-c7f5948ff940",
+   "name": "Salvar p1",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1980,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select funnel_ingest_sheet('p1', $1::jsonb) as linhas",
+    "options": {
+     "queryReplacement": "={{ JSON.stringify($json.rows) }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "411c5e93-5087-4984-9293-c3e006cd8967",
+   "name": "Ler Cliente Exemplo 3",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    2200,
+    0
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "ID_DA_PLANILHA",
+     "mode": "list",
+     "cachedResultName": "Prospecção Cliente Exemplo - Sua Agência",
+     "cachedResultUrl": "https://docs.google.com/spreadsheets/d/ID_DA_PLANILHA/edit"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 1568100275,
+     "mode": "list",
+     "cachedResultName": "Cliente Exemplo 3"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "id": "1VNCVyylAbgBXsgK",
+     "name": "Sheets - Sua Agência - Workspace"
+    }
+   },
+   "alwaysOutputData": true,
+   "onError": "continueRegularOutput",
+   "executeOnce": true
+  },
+  {
+   "id": "8813e2f4-fc8b-4e61-bf83-8c9e1da30f8e",
+   "name": "Normalizar u3",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    2420,
+    0
+   ],
+   "parameters": {
+    "jsCode": "// Normaliza os cabeçalhos (cada aba tem nomes um pouco diferentes)\nconst pick = (o, re) => {\n  for (const [k, v] of Object.entries(o)) if (re.test(k.trim())) return v == null ? '' : String(v).trim();\n  return '';\n};\nconst rows = $input.all().map(i => i.json).filter(r => r.row_number).map(r => ({\n  row_number: r.row_number,\n  date: pick(r, /^data$/i),\n  name: pick(r, /^nome/i),\n  phone: pick(r, /^telefone/i),\n  email: pick(r, /^e-?mail/i),\n  whatsapp: pick(r, /whatsapp|melhor telefone/i),\n  dono: pick(r, /dono|s[oó]cio/i),\n  faturamento: pick(r, /faturamento/i),\n  campanha: pick(r, /^campanha/i),\n  conjunto: pick(r, /^con\\w*unto/i),\n  anuncio: pick(r, /^an[uú]ncio/i),\n  etapa_crm: pick(r, /^etapa crm$/i),\n}));\nreturn [{ json: { rows } }];"
+   }
+  },
+  {
+   "id": "b19ee26a-adee-44c6-b513-c163db35ecb6",
+   "name": "Salvar u3",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    2640,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select funnel_ingest_sheet('u3', $1::jsonb) as linhas",
+    "options": {
+     "queryReplacement": "={{ JSON.stringify($json.rows) }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "4582fc2c-b623-40f5-87c8-409a049052d1",
+   "name": "Ler Aba do link (gid 623127424)",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    2860,
+    0
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "ID_DA_PLANILHA",
+     "mode": "list",
+     "cachedResultName": "Prospecção Cliente Exemplo - Sua Agência",
+     "cachedResultUrl": "https://docs.google.com/spreadsheets/d/ID_DA_PLANILHA/edit"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 623127424,
+     "mode": "list",
+     "cachedResultName": "Aba do link (gid 623127424)"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "id": "1VNCVyylAbgBXsgK",
+     "name": "Sheets - Sua Agência - Workspace"
+    }
+   },
+   "alwaysOutputData": true,
+   "onError": "continueRegularOutput",
+   "executeOnce": true
+  },
+  {
+   "id": "028c2cf7-24cb-484e-b073-6271b86943cd",
+   "name": "Normalizar x",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    3080,
+    0
+   ],
+   "parameters": {
+    "jsCode": "// Normaliza os cabeçalhos (cada aba tem nomes um pouco diferentes)\nconst pick = (o, re) => {\n  for (const [k, v] of Object.entries(o)) if (re.test(k.trim())) return v == null ? '' : String(v).trim();\n  return '';\n};\nconst rows = $input.all().map(i => i.json).filter(r => r.row_number).map(r => ({\n  row_number: r.row_number,\n  date: pick(r, /^data$/i),\n  name: pick(r, /^nome/i),\n  phone: pick(r, /^telefone/i),\n  email: pick(r, /^e-?mail/i),\n  whatsapp: pick(r, /whatsapp|melhor telefone/i),\n  dono: pick(r, /dono|s[oó]cio/i),\n  faturamento: pick(r, /faturamento/i),\n  campanha: pick(r, /^campanha/i),\n  conjunto: pick(r, /^con\\w*unto/i),\n  anuncio: pick(r, /^an[uú]ncio/i),\n  etapa_crm: pick(r, /^etapa crm$/i),\n}));\nreturn [{ json: { rows } }];"
+   }
+  },
+  {
+   "id": "8ae745e9-1704-45f6-b532-c70fa03eeb7c",
+   "name": "Salvar x",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    3300,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select funnel_ingest_sheet('x', $1::jsonb) as linhas",
+    "options": {
+     "queryReplacement": "={{ JSON.stringify($json.rows) }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "9cd876aa-29c3-4c47-8967-d42a653bd956",
+   "name": "Consolidar funil",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    3520,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select funnel_rebuild() as leads",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "ee11c4dc-60d7-45b5-a56a-fd2541e80e29",
+   "name": "Mudanças p1",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    3740,
+    -200
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select row_number, etapa_crm as \"Etapa CRM\", campanha as \"Campanha\", conjunto as \"Conjunto de anuncio\", anuncio as \"Anuncio\" from funnel_sheet_updates('p1')",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "id": "47a26268-4640-46f5-87a0-294affa5549b",
+   "name": "Escrever Página1",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    3960,
+    -200
+   ],
+   "parameters": {
+    "operation": "update",
+    "documentId": {
+     "__rl": true,
+     "value": "ID_DA_PLANILHA",
+     "mode": "list",
+     "cachedResultName": "Leads - Formulario Nativo - Cliente Exemplo",
+     "cachedResultUrl": "https://docs.google.com/spreadsheets/d/ID_DA_PLANILHA/edit"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": "gid=0",
+     "mode": "list",
+     "cachedResultName": "Página1"
+    },
+    "columns": {
+     "mappingMode": "autoMapInputData",
+     "value": {},
+     "matchingColumns": [
+      "row_number"
+     ],
+     "schema": []
+    },
+    "options": {
+     "handlingExtraData": "insertInNewColumn"
+    }
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "id": "1VNCVyylAbgBXsgK",
+     "name": "Sheets - Sua Agência - Workspace"
+    }
+   }
+  },
+  {
+   "id": "aabd6053-46b2-4831-adf2-af2211821374",
+   "name": "Mudanças u3",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    3740,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select row_number, etapa_crm as \"Etapa CRM\" from funnel_sheet_updates('u3')",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "id": "eb6b1c55-5b0b-4c6c-847d-08b23122e8e8",
+   "name": "Escrever Cliente Exemplo 3",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    3960,
+    0
+   ],
+   "parameters": {
+    "operation": "update",
+    "documentId": {
+     "__rl": true,
+     "value": "ID_DA_PLANILHA",
+     "mode": "list",
+     "cachedResultName": "Prospecção Cliente Exemplo - Sua Agência",
+     "cachedResultUrl": "https://docs.google.com/spreadsheets/d/ID_DA_PLANILHA/edit"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 1568100275,
+     "mode": "list",
+     "cachedResultName": "Cliente Exemplo 3"
+    },
+    "columns": {
+     "mappingMode": "autoMapInputData",
+     "value": {},
+     "matchingColumns": [
+      "row_number"
+     ],
+     "schema": []
+    },
+    "options": {
+     "handlingExtraData": "insertInNewColumn"
+    }
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "id": "1VNCVyylAbgBXsgK",
+     "name": "Sheets - Sua Agência - Workspace"
+    }
+   }
+  },
+  {
+   "id": "fb3568df-d8c4-4e49-830a-924eec6db389",
+   "name": "Mudanças x",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    3740,
+    200
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select row_number, etapa_crm as \"Etapa CRM\" from funnel_sheet_updates('x')",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "id": "fd2be9a9-4e24-43f8-bdc9-811c8323fd29",
+   "name": "Escrever Aba do link (gid 623127424)",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    3960,
+    200
+   ],
+   "parameters": {
+    "operation": "update",
+    "documentId": {
+     "__rl": true,
+     "value": "ID_DA_PLANILHA",
+     "mode": "list",
+     "cachedResultName": "Prospecção Cliente Exemplo - Sua Agência",
+     "cachedResultUrl": "https://docs.google.com/spreadsheets/d/ID_DA_PLANILHA/edit"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 623127424,
+     "mode": "list",
+     "cachedResultName": "Aba do link (gid 623127424)"
+    },
+    "columns": {
+     "mappingMode": "autoMapInputData",
+     "value": {},
+     "matchingColumns": [
+      "row_number"
+     ],
+     "schema": []
+    },
+    "options": {
+     "handlingExtraData": "insertInNewColumn"
+    }
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "id": "1VNCVyylAbgBXsgK",
+     "name": "Sheets - Sua Agência - Workspace"
+    }
+   }
+  }
+ ],
+ "connections": {
+  "Token e anúncios": {
+   "main": [
+    [
+     {
+      "node": "Leads da Meta",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Leads da Meta": {
+   "main": [
+    [
+     {
+      "node": "Salvar leads Meta",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Salvar leads Meta": {
+   "main": [
+    [
+     {
+      "node": "Negócios do CRM",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Negócios do CRM": {
+   "main": [
+    [
+     {
+      "node": "Juntar negócios",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Juntar negócios": {
+   "main": [
+    [
+     {
+      "node": "Salvar CRM",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Salvar CRM": {
+   "main": [
+    [
+     {
+      "node": "Ler Página1",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ler Página1": {
+   "main": [
+    [
+     {
+      "node": "Normalizar p1",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Normalizar p1": {
+   "main": [
+    [
+     {
+      "node": "Salvar p1",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Salvar p1": {
+   "main": [
+    [
+     {
+      "node": "Ler Cliente Exemplo 3",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ler Cliente Exemplo 3": {
+   "main": [
+    [
+     {
+      "node": "Normalizar u3",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Normalizar u3": {
+   "main": [
+    [
+     {
+      "node": "Salvar u3",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Salvar u3": {
+   "main": [
+    [
+     {
+      "node": "Ler Aba do link (gid 623127424)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ler Aba do link (gid 623127424)": {
+   "main": [
+    [
+     {
+      "node": "Normalizar x",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Normalizar x": {
+   "main": [
+    [
+     {
+      "node": "Salvar x",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Salvar x": {
+   "main": [
+    [
+     {
+      "node": "Consolidar funil",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Consolidar funil": {
+   "main": [
+    [
+     {
+      "node": "Mudanças p1",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Mudanças u3",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "Mudanças x",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Mudanças p1": {
+   "main": [
+    [
+     {
+      "node": "Escrever Página1",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Mudanças u3": {
+   "main": [
+    [
+     {
+      "node": "Escrever Cliente Exemplo 3",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Mudanças x": {
+   "main": [
+    [
+     {
+      "node": "Escrever Aba do link (gid 623127424)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "A cada 5 min": {
+   "main": [
+    [
+     {
+      "node": "Token e anúncios",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": true,
+ "settings": {
+  "executionOrder": "v1",
+  "saveDataSuccessExecution": "none",
+  "saveDataErrorExecution": "all"
+ },
+ "id": "funilClienteSync01",
+ "pinData": {}
+}

@@ -1,0 +1,731 @@
+{
+ "id": "vU37YSYwjljVWTfo",
+ "name": "WhatsApp Report Send",
+ "active": true,
+ "nodes": [
+  {
+   "id": "trigger_manual",
+   "name": "Manual Trigger",
+   "type": "n8n-nodes-base.manualTrigger",
+   "position": [
+    200,
+    300
+   ],
+   "parameters": {},
+   "typeVersion": 1
+  },
+  {
+   "id": "trigger_webhook",
+   "name": "Webhook Enviar",
+   "type": "n8n-nodes-base.webhook",
+   "position": [
+    200,
+    460
+   ],
+   "webhookId": "whatsapp-report-send",
+   "parameters": {
+    "path": "whatsapp-report-send",
+    "options": {},
+    "httpMethod": "POST",
+    "responseMode": "responseNode"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "normalize_input",
+   "name": "Normaliza Entrada",
+   "type": "n8n-nodes-base.code",
+   "position": [
+    440,
+    460
+   ],
+   "parameters": {
+    "jsCode": "// Normaliza a entrada: vem do webhook em $json.body, do Execute Workflow em $json.payload,\n// do Manual Trigger direto em $json (payload de teste hardcoded aqui embaixo pra facilitar).\nlet pedido = null;\ntry { pedido = $('Webhook Enviar').first().json.body; } catch (e) { pedido = null; } // não veio do webhook\nif (pedido && !pedido.report_client_id) throw new Error('report_client_id obrigatório');\nlet p = pedido || $json.payload || $json;\nif (!p || !p.report_client_id) {\n  // payload de teste pro Manual Trigger — ajuste os valores antes de rodar manualmente\n  p = {\n    report_client_id: 38,\n    ad_account_ids: null,\n    period_start: '2026-09-18',\n    period_end: '2026-09-18',\n    evolution_instance_name: 'Agencia',\n    destination_type: 'group',\n    destination_id: '120000000000000000@g.us',\n    destination_name: 'Saldo dos Anúncios',\n    report_format: 'resumido',\n    include_ai_analysis: false,\n    compare_previous_period: false,\n    include_campaigns: false,\n    include_adsets: false,\n    is_test: true,\n    automation_id: null\n  };\n}\nreturn [{ json: p }];"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "insert_delivery_row",
+   "name": "Cria Registro (Idempotência)",
+   "type": "n8n-nodes-base.postgres",
+   "onError": "continueRegularOutput",
+   "position": [
+    660,
+    460
+   ],
+   "parameters": {
+    "query": "WITH ins AS (\n  INSERT INTO whatsapp_report_deliveries (automation_id, report_client_id, period_start, period_end, destination_type, destination_id, destination_name, is_test, status)\n  VALUES ($1, $2, $3::date, $4::date, $5, $6, $7, $8, 'pending')\n  ON CONFLICT (automation_id, period_start, period_end) WHERE is_test = false AND automation_id IS NOT NULL AND status <> 'failed' DO NOTHING\n  RETURNING id\n)\nSELECT id FROM ins\nUNION ALL\nSELECT NULL::bigint WHERE NOT EXISTS (SELECT 1 FROM ins)\nLIMIT 1;",
+    "options": {
+     "queryReplacement": "={{ [$json.automation_id || null, $json.report_client_id, $json.period_start, $json.period_end, $json.destination_type, $json.destination_id, $json.destination_name, !!$json.is_test] }}"
+    },
+    "resource": "database",
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.5
+  },
+  {
+   "id": "check_not_duplicate",
+   "name": "Já Foi Enviado?",
+   "type": "n8n-nodes-base.if",
+   "position": [
+    880,
+    460
+   ],
+   "parameters": {
+    "options": {},
+    "conditions": {
+     "options": {
+      "version": 2,
+      "leftValue": "",
+      "caseSensitive": true,
+      "typeValidation": "strict"
+     },
+     "combinator": "and",
+     "conditions": [
+      {
+       "id": "c1",
+       "operator": {
+        "type": "string",
+        "operation": "exists",
+        "singleValue": true
+       },
+       "leftValue": "={{ $json.id }}",
+       "rightValue": ""
+      }
+     ]
+    }
+   },
+   "typeVersion": 2.2
+  },
+  {
+   "id": "fetch_report_data",
+   "name": "Busca Dados do Relatório",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    1100,
+    380
+   ],
+   "parameters": {
+    "query": "SELECT whatsapp_report_data($1, $2::date, $3::date) AS data;",
+    "options": {
+     "queryReplacement": "={{ [$('Normaliza Entrada').first().json.report_client_id, $('Normaliza Entrada').first().json.period_start, $('Normaliza Entrada').first().json.period_end] }}"
+    },
+    "resource": "database",
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.5
+  },
+  {
+   "id": "get_account_reach",
+   "name": "Busca Alcance (ao vivo)",
+   "type": "n8n-nodes-base.httpRequest",
+   "onError": "continueRegularOutput",
+   "position": [
+    1320,
+    380
+   ],
+   "parameters": {
+    "url": "=https://graph.facebook.com/v21.0/act_{{ $('Fetch Account Id').first().json.meta_account_id }}/insights",
+    "method": "GET",
+    "options": {
+     "timeout": 20000,
+     "response": {
+      "response": {
+       "neverError": true
+      }
+     }
+    },
+    "sendQuery": true,
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpQueryAuth",
+    "queryParameters": {
+     "parameters": [
+      {
+       "name": "level",
+       "value": "account"
+      },
+      {
+       "name": "fields",
+       "value": "reach"
+      },
+      {
+       "name": "time_range",
+       "value": "={{ JSON.stringify({since: $('Normaliza Entrada').first().json.period_start, until: $('Normaliza Entrada').first().json.period_end}) }}"
+      }
+     ]
+    }
+   },
+   "credentials": {
+    "httpQueryAuth": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 4.2
+  },
+  {
+   "id": "fetch_account_id",
+   "name": "Fetch Account Id",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    1100,
+    560
+   ],
+   "parameters": {
+    "query": "SELECT a.meta_account_id\nFROM report_client_ad_accounts rca JOIN ad_accounts a ON a.id = rca.ad_account_id\nWHERE rca.report_client_id = $1 AND a.is_managed\nORDER BY rca.id LIMIT 1;",
+    "options": {
+     "queryReplacement": "={{ [$('Normaliza Entrada').first().json.report_client_id] }}"
+    },
+    "resource": "database",
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.5
+  },
+  {
+   "id": "calc_prev_period",
+   "name": "Calcula Período Anterior",
+   "type": "n8n-nodes-base.code",
+   "position": [
+    1760,
+    380
+   ],
+   "parameters": {
+    "jsCode": "const cfg = $('Normaliza Entrada').first().json\nconst start = new Date(cfg.period_start + 'T00:00:00Z')\nconst end = new Date(cfg.period_end + 'T00:00:00Z')\nconst days = Math.round((end - start) / 86400000) + 1\nconst prevEnd = new Date(start); prevEnd.setUTCDate(prevEnd.getUTCDate() - 1)\nconst prevStart = new Date(prevEnd); prevStart.setUTCDate(prevStart.getUTCDate() - (days - 1))\nconst fmt = (d) => d.toISOString().slice(0, 10)\nreturn [{ json: { prev_start: fmt(prevStart), prev_end: fmt(prevEnd) } }]"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "fetch_prev_data",
+   "name": "Busca Dados Período Anterior",
+   "type": "n8n-nodes-base.postgres",
+   "position": [
+    1980,
+    380
+   ],
+   "parameters": {
+    "query": "SELECT whatsapp_report_data($1, $2::date, $3::date) AS data;",
+    "options": {
+     "queryReplacement": "={{ [$('Normaliza Entrada').first().json.report_client_id, $json.prev_start, $json.prev_end] }}"
+    },
+    "resource": "database",
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.5
+  },
+  {
+   "id": "merge_all",
+   "name": "Junta Tudo",
+   "type": "n8n-nodes-base.code",
+   "position": [
+    2200,
+    380
+   ],
+   "parameters": {
+    "jsCode": "const reportData = $('Busca Dados do Relatório').first().json.data\nconst reachResp = $('Busca Alcance (ao vivo)').first().json\nconst accountReach = (reachResp && reachResp.data && reachResp.data[0] && reachResp.data[0].reach) ? Number(reachResp.data[0].reach) : null\nconst prevData = $('Busca Dados Período Anterior').first().json.data\nconst config = $('Normaliza Entrada').first().json\nreturn [{ json: { reportData, accountReach, prevData, config } }]"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "build_message",
+   "name": "Monta Mensagem",
+   "type": "n8n-nodes-base.code",
+   "position": [
+    2420,
+    380
+   ],
+   "parameters": {
+    "jsCode": "const { reportData, accountReach, prevData, config } = $json\n\nconst CHANNEL_ORDER = ['leads', 'whatsapp', 'vendas', 'engajamento', 'outros']\nconst CHANNEL_META = {\n  leads: { emoji: '🎯', label: 'Captação de Leads' },\n  whatsapp: { emoji: '💬', label: 'WhatsApp' },\n  vendas: { emoji: '🛒', label: 'Vendas' },\n  engajamento: { emoji: '🟣', label: 'Engajamento / Marca' },\n  outros: { emoji: '📎', label: 'Outras campanhas' },\n}\n\nfunction fmtMoney(v) {\n  if (v === null || v === undefined) return null\n  return 'R$ ' + Number(v).toFixed(2).replace('.', ',')\n}\nfunction fmtInt(v) {\n  if (v === null || v === undefined) return null\n  return Math.round(Number(v)).toLocaleString('pt-BR')\n}\nfunction fmtPct(v) {\n  if (v === null || v === undefined) return null\n  return Number(v).toFixed(2).replace('.', ',') + '%'\n}\nfunction fmtDateBR(iso) {\n  const [y, m, d] = iso.split('-')\n  return `${d}/${m}/${y}`\n}\nfunction line(emoji, label, value) {\n  if (value === null || value === undefined) return null\n  return `${emoji} ${label}: ${value}`\n}\n// Seta de variação — pra custo, queda é melhoria; pra resultado, alta é melhoria (seção 39).\nfunction delta(curr, prev, lowerIsBetter) {\n  if (curr === null || curr === undefined || !prev || prev === 0) return ''\n  const pct = ((curr - prev) / prev) * 100\n  if (Math.abs(pct) < 0.05) return ' (estável)'\n  const up = pct > 0\n  const arrow = up ? '↑' : '↓'\n  return ` ${arrow} ${Math.abs(pct).toFixed(1).replace('.', ',')}%`\n}\n// A métrica base pode não existir (ex: 0 leads → CPL nulo) — nesse caso line() volta `null` (o\n// valor JS), e \"null + string\" vira o texto literal \"null\" na mensagem. withDelta() garante que,\n// se a linha não existe, o resultado continua null (e some no .filter(Boolean) mais abaixo).\nfunction withDelta(baseLine, curr, prev, lowerIsBetter, compare) {\n  if (baseLine === null) return null\n  return baseLine + (compare ? delta(curr, prev, lowerIsBetter) : '')\n}\n\nfunction groupLines(channel, g, prevGroups) {\n  const prev = prevGroups ? prevGroups[channel] : null\n  const compare = !!config.compare_previous_period\n  const L = []\n  L.push(withDelta(line('💰', 'Investimento', fmtMoney(g.spend)), g.spend, prev && prev.spend, true, compare))\n  if (channel === 'leads') {\n    L.push(withDelta(line('🎯', 'Leads', fmtInt(g.results)), g.results, prev && prev.results, false, compare))\n    L.push(withDelta(line('💵', 'CPL', fmtMoney(g.cost_per_result)), g.cost_per_result, prev && prev.cost_per_result, true, compare))\n    L.push(line('👁', 'Impressões', fmtInt(g.impressions)))\n  } else if (channel === 'whatsapp') {\n    L.push(withDelta(line('💬', 'Conversas iniciadas', fmtInt(g.messaging_conversations)), g.messaging_conversations, prev && prev.messaging_conversations, false, compare))\n    L.push(withDelta(line('💵', 'Custo por conversa', fmtMoney(g.cost_per_conversation)), g.cost_per_conversation, prev && prev.cost_per_conversation, true, compare))\n    L.push(line('🖱', 'CPC', fmtMoney(g.cpc)))\n    L.push(line('👁', 'Impressões', fmtInt(g.impressions)))\n  } else if (channel === 'vendas') {\n    L.push(withDelta(line('🛍', 'Vendas', fmtInt(g.results)), g.results, prev && prev.results, false, compare))\n    L.push(line('💵', 'Custo por venda', fmtMoney(g.cost_per_result)))\n    if (g.purchase_value) L.push(line('💳', 'Receita atribuída', fmtMoney(g.purchase_value)))\n    if (g.roas) L.push(line('📈', 'ROAS', String(g.roas).replace('.', ',')))\n    L.push(line('👁', 'Impressões', fmtInt(g.impressions)))\n    L.push(line('💵', 'CPM', fmtMoney(g.cpm)))\n    L.push(line('🖱', 'CPC', fmtMoney(g.cpc)))\n  } else if (channel === 'engajamento') {\n    L.push(line('👁', 'Impressões', fmtInt(g.impressions)))\n    L.push(line('💵', 'CPM', fmtMoney(g.cpm)))\n    L.push(line('🖱', 'Cliques', fmtInt(g.link_clicks)))\n    L.push(line('💳', 'CPC', fmtMoney(g.cpc)))\n  } else {\n    L.push(line('👁', 'Impressões', fmtInt(g.impressions)))\n  }\n  return L.filter(Boolean)\n}\n\nfunction limitList(items, max) {\n  if (items.length <= max) return items\n  return [...items.slice(0, max), `+ ${items.length - max} outras`]\n}\n\nconst groups = reportData.groups || {}\nconst prevGroups = prevData ? (prevData.groups || {}) : null\nconst presentChannels = CHANNEL_ORDER.filter((c) => groups[c])\n\nif (presentChannels.length === 0) {\n  // Nenhuma campanha com gasto no período — não inventa relatório vazio como se fosse normal.\n  const msg = `📊 *Sua Agência | Resumo de Campanhas*\\n📅 ${fmtDateBR(reportData.period_start)}${reportData.period_start !== reportData.period_end ? ' a ' + fmtDateBR(reportData.period_end) : ''}\\n\\n*${reportData.client_name}*\\n\\nNenhuma campanha teve investimento nesse período.`\n  return [{ json: { mensagem: msg } }]\n}\n\nconst isTest = !!config.is_test\nconst periodLabel = reportData.period_start === reportData.period_end\n  ? fmtDateBR(reportData.period_start)\n  : `${fmtDateBR(reportData.period_start)} a ${fmtDateBR(reportData.period_end)}`\n\nlet msg = ''\nif (isTest) msg += '🧪 *TESTE DE RELATÓRIO* 🧪\\n\\n'\nmsg += `📊 *Sua Agência | Resumo de Campanhas*\\n📅 ${periodLabel}\\n\\n`\nmsg += `Olá! Segue o resumo das campanhas de *${reportData.client_name}*:\\n`\n\nfor (const ch of presentChannels) {\n  const meta = CHANNEL_META[ch]\n  const lines = groupLines(ch, groups[ch], prevGroups)\n  msg += `\\n${meta.emoji} *${meta.label}*\\n` + lines.join('\\n') + '\\n'\n}\n\nif (accountReach !== null) {\n  msg += `\\n📣 Alcance total da conta: ${fmtInt(accountReach)}\\n`\n}\n\nif (config.include_adsets && reportData.best_adset) {\n  const b = reportData.best_adset\n  msg += `\\n🏆 *Destaque do período*\\nConjunto: ${b.adset_name}\\nResultados: ${fmtInt(b.results)}\\nCusto/resultado: ${fmtMoney(b.cost_per_result)}\\n`\n}\n\nconst activeCampaignNames = (reportData.active_campaigns || []).map((c) => c.name)\nif (activeCampaignNames.length > 0) {\n  msg += `\\n📢 *Campanhas ativas*\\n` + limitList(activeCampaignNames, 5).map((n) => `• ${n}`).join('\\n') + '\\n'\n}\n\nif (config.report_format === 'completo') {\n  const activeAdsetNames = [...new Set((reportData.active_adsets || []).map((s) => s.name))]\n  if (activeAdsetNames.length > 0) {\n    msg += `\\n⚙️ *Conjuntos ativos*\\n` + limitList(activeAdsetNames, 5).map((n) => `• ${n}`).join('\\n') + '\\n'\n  }\n  if (config.include_campaigns && (reportData.campaigns_detail || []).length > 0) {\n    msg += `\\n📋 *Detalhamento por campanha*\\n`\n    for (const c of reportData.campaigns_detail) {\n      const chMeta = CHANNEL_META[c.channel]\n      const chLabel = chMeta ? ` (${chMeta.label})` : ''\n      msg += `\\n*${c.name}*${chLabel}\\nInvestimento: ${fmtMoney(c.spend)}`\n      if (c.results) msg += `\\nResultados: ${fmtInt(c.results)}`\n      if (c.cost_per_result) msg += `\\nCusto/resultado: ${fmtMoney(c.cost_per_result)}`\n      msg += '\\n'\n    }\n  }\n}\n\nif (config.include_ai_analysis && reportData.ai_summary) {\n  msg += `\\n🤖 *Análise do período*\\n${reportData.ai_summary}\\n`\n}\n\nmsg += `\\n_Dados sujeitos a atualização pela plataforma (conversões podem ser atribuídas com atraso)._`\n\nreturn [{ json: { mensagem: msg.trim() } }]"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "send_evolution",
+   "name": "Envia WhatsApp",
+   "type": "n8n-nodes-evolution-api.evolutionApi",
+   "onError": "continueRegularOutput",
+   "position": [
+    2640,
+    380
+   ],
+   "parameters": {
+    "resource": "messages-api",
+    "remoteJid": "={{ $('Normaliza Entrada').first().json.destination_id }}",
+    "messageText": "={{ $json.mensagem }}",
+    "instanceName": "={{ $('Normaliza Entrada').first().json.evolution_instance_name }}",
+    "options_message": {}
+   },
+   "credentials": {
+    "evolutionApi": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 1
+  },
+  {
+   "id": "eval_send_result",
+   "name": "Avalia Resultado do Envio",
+   "type": "n8n-nodes-base.code",
+   "position": [
+    2860,
+    380
+   ],
+   "parameters": {
+    "jsCode": "const sendResult = $json\nconst ok = !!(sendResult && sendResult.success)\nconst msgId = sendResult && sendResult.data && sendResult.data.key ? sendResult.data.key.id : null\nconst err = !ok ? (sendResult && (sendResult.message || sendResult.error || JSON.stringify(sendResult).slice(0,300))) : null\nreturn [{ json: {\n  status: ok ? 'sent' : 'failed',\n  provider_message_id: msgId,\n  error_message: err,\n  message_content: $('Monta Mensagem').first().json.mensagem,\n  delivery_id: $('Cria Registro (Idempotência)').first().json.id\n} }]"
+   },
+   "typeVersion": 2
+  },
+  {
+   "id": "update_delivery_row",
+   "name": "Atualiza Registro de Envio",
+   "type": "n8n-nodes-base.postgres",
+   "onError": "continueRegularOutput",
+   "position": [
+    3080,
+    380
+   ],
+   "parameters": {
+    "query": "UPDATE whatsapp_report_deliveries SET status=$2, message_content=$3, provider_message_id=$4, error_message=$5, attempt_count=attempt_count+1, sent_at = CASE WHEN $2='sent' THEN now() ELSE sent_at END WHERE id=$1;",
+    "options": {
+     "queryReplacement": "={{ [$json.delivery_id, $json.status, $json.message_content, $json.provider_message_id, $json.error_message] }}"
+    },
+    "resource": "database",
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.5
+  },
+  {
+   "id": "update_automation_last_run",
+   "name": "Atualiza last_run_at",
+   "type": "n8n-nodes-base.postgres",
+   "onError": "continueRegularOutput",
+   "position": [
+    3300,
+    380
+   ],
+   "parameters": {
+    "query": "UPDATE whatsapp_report_automations SET last_run_at = now() WHERE id = $1;",
+    "options": {
+     "queryReplacement": "={{ [$('Normaliza Entrada').first().json.automation_id] }}"
+    },
+    "resource": "database",
+    "operation": "executeQuery"
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "typeVersion": 2.5
+  },
+  {
+   "id": "respond_sent",
+   "name": "Responde (Enviado)",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "position": [
+    3520,
+    380
+   ],
+   "parameters": {
+    "options": {},
+    "respondWith": "json",
+    "responseBody": "={{ JSON.stringify({ status: $('Avalia Resultado do Envio').first().json.status, message: $('Avalia Resultado do Envio').first().json.error_message }) }}"
+   },
+   "typeVersion": 1.4
+  },
+  {
+   "id": "respond_duplicate",
+   "name": "Responde (Já Enviado)",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "position": [
+    880,
+    620
+   ],
+   "parameters": {
+    "options": {},
+    "respondWith": "json",
+    "responseBody": "={{ { \"status\": \"already_sent\", \"message\": \"Relatório já enviado pra esse período.\" } }}"
+   },
+   "typeVersion": 1.4
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "https://ads.example.com/api/instagram_accounts?select=id&limit=1",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Authorization",
+       "value": "={{ $('Webhook Enviar').first().json.headers.authorization || 'Bearer sem-login' }}"
+      }
+     ]
+    },
+    "options": {
+     "timeout": 15000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    }
+   },
+   "id": "chk_login",
+   "name": "Check Login",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    320,
+    660
+   ]
+  },
+  {
+   "parameters": {
+    "jsCode": "// pedido sem login só vale se for uma automação ativa, na hora certa e com o destino cadastrado\nconst b = $('Webhook Enviar').first().json.body || {};\nconst int = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : 0);\nconst day = /^\\d{4}-\\d{2}-\\d{2}$/.test(String(b.period_end || '')) ? b.period_end : '1900-01-01';\nreturn [{ json: { logado: $json.statusCode === 200, automation_id: int(b.automation_id), report_client_id: int(b.report_client_id), destination_id: String(b.destination_id || ''), destination_type: String(b.destination_type || ''), instancia: String(b.evolution_instance_name || ''), teste: b.is_test !== false, fim: day } }];"
+   },
+   "id": "dados_pedido",
+   "name": "Dados do Pedido",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    460,
+    660
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT ($1::boolean AND $3::bigint > 0) OR (NOT $7::boolean AND EXISTS (\n  SELECT 1 FROM whatsapp_report_automations a\n  WHERE a.id = $2::bigint AND a.is_active AND a.frequency <> 'manual' AND a.next_run_at <= now() + interval '2 minutes'\n    AND a.report_client_id = $3::bigint AND a.destination_id = $4::text AND a.destination_type = $5::text AND a.evolution_instance_name = $6::text\n    AND $8::date >= current_date - 2)) AS ok;",
+    "options": {
+     "queryReplacement": "={{ [$json.logado, $json.automation_id, $json.report_client_id, $json.destination_id, $json.destination_type, $json.instancia, $json.teste, $json.fim] }}"
+    }
+   },
+   "id": "valida_acesso",
+   "name": "Valida Acesso",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    600,
+    660
+   ],
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose"
+     },
+     "conditions": [
+      {
+       "id": "ok",
+       "leftValue": "={{ $json.ok }}",
+       "rightValue": true,
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "id": "if_ok",
+   "name": "Autorizado?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    740,
+    660
+   ]
+  },
+  {
+   "parameters": {
+    "respondWith": "json",
+    "responseBody": "={{ JSON.stringify({ error: 'unauthorized' }) }}",
+    "options": {
+     "responseCode": 401
+    }
+   },
+   "id": "resp_401",
+   "name": "Responde 401",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    880,
+    780
+   ]
+  }
+ ],
+ "connections": {
+  "Manual Trigger": {
+   "main": [
+    [
+     {
+      "node": "Normaliza Entrada",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Webhook Enviar": {
+   "main": [
+    [
+     {
+      "node": "Check Login",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Normaliza Entrada": {
+   "main": [
+    [
+     {
+      "node": "Cria Registro (Idempotência)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Cria Registro (Idempotência)": {
+   "main": [
+    [
+     {
+      "node": "Já Foi Enviado?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Já Foi Enviado?": {
+   "main": [
+    [
+     {
+      "node": "Busca Dados do Relatório",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Responde (Já Enviado)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Fetch Account Id": {
+   "main": [
+    [
+     {
+      "node": "Busca Alcance (ao vivo)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Busca Dados do Relatório": {
+   "main": [
+    [
+     {
+      "node": "Fetch Account Id",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Busca Alcance (ao vivo)": {
+   "main": [
+    [
+     {
+      "node": "Calcula Período Anterior",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Calcula Período Anterior": {
+   "main": [
+    [
+     {
+      "node": "Busca Dados Período Anterior",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Busca Dados Período Anterior": {
+   "main": [
+    [
+     {
+      "node": "Junta Tudo",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Junta Tudo": {
+   "main": [
+    [
+     {
+      "node": "Monta Mensagem",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Monta Mensagem": {
+   "main": [
+    [
+     {
+      "node": "Envia WhatsApp",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Envia WhatsApp": {
+   "main": [
+    [
+     {
+      "node": "Avalia Resultado do Envio",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Avalia Resultado do Envio": {
+   "main": [
+    [
+     {
+      "node": "Atualiza Registro de Envio",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Atualiza Registro de Envio": {
+   "main": [
+    [
+     {
+      "node": "Atualiza last_run_at",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Atualiza last_run_at": {
+   "main": [
+    [
+     {
+      "node": "Responde (Enviado)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Check Login": {
+   "main": [
+    [
+     {
+      "node": "Dados do Pedido",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Dados do Pedido": {
+   "main": [
+    [
+     {
+      "node": "Valida Acesso",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Valida Acesso": {
+   "main": [
+    [
+     {
+      "node": "Autorizado?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Autorizado?": {
+   "main": [
+    [
+     {
+      "node": "Normaliza Entrada",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Responde 401",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

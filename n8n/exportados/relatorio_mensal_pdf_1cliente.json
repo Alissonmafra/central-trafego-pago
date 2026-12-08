@@ -1,0 +1,515 @@
+{
+ "id": "rptMonthlyPdf01",
+ "name": "Relatório mensal em PDF (1 cliente)",
+ "active": false,
+ "nodes": [
+  {
+   "id": "66dd68cd-b544-48f4-a715-1f40f13069a4",
+   "name": "Start",
+   "type": "n8n-nodes-base.executeWorkflowTrigger",
+   "typeVersion": 1.1,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "inputSource": "passthrough"
+   }
+  },
+  {
+   "id": "b6e55a74-3aaa-4c2a-84bb-76b883cee5f1",
+   "name": "Preparar",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    220,
+    0
+   ],
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "SELECT r.*, r.period_start::text AS p_from, r.period_end::text AS p_to FROM report_monthly_start($1::bigint) r;",
+    "options": {
+     "queryReplacement": "={{ [$('Start').first().json.report_client_id] }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "alwaysOutputData": true
+  },
+  {
+   "id": "0761f758-fa62-4171-b1cf-0f536c3d1e2f",
+   "name": "Pronto?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2.2,
+   "position": [
+    440,
+    0
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose",
+      "version": 2
+     },
+     "conditions": [
+      {
+       "id": "c1",
+       "leftValue": "={{ String($json.report_client_id || \"\") }}",
+       "rightValue": "",
+       "operator": {
+        "type": "string",
+        "operation": "notEmpty",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "looseTypeValidation": true,
+    "options": {}
+   }
+  },
+  {
+   "id": "9ebd27d8-3046-4dcb-9b9e-d16144a2d52d",
+   "name": "Documentos",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    660,
+    0
+   ],
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "SELECT * FROM report_monthly_docs($1::bigint);",
+    "options": {
+     "queryReplacement": "={{ [$('Preparar').first().json.report_client_id] }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "alwaysOutputData": true
+  },
+  {
+   "id": "2a330143-0008-4ea8-8f3b-73c48f566741",
+   "name": "Tem documento?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2.2,
+   "position": [
+    880,
+    0
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose",
+      "version": 2
+     },
+     "conditions": [
+      {
+       "id": "c1",
+       "leftValue": "={{ $json.pdf_path || \"\" }}",
+       "rightValue": "",
+       "operator": {
+        "type": "string",
+        "operation": "notEmpty",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "looseTypeValidation": true,
+    "options": {}
+   }
+  },
+  {
+   "id": "0257f716-5286-4003-a082-c60e5e364d7b",
+   "name": "Gerar PDF",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1100,
+    -100
+   ],
+   "parameters": {
+    "method": "GET",
+    "url": "=http://gbp-pdf:3000/{{ $json.pdf_path }}",
+    "options": {
+     "batching": {
+      "batch": {
+       "batchSize": 1,
+       "batchInterval": 1000
+      }
+     },
+     "response": {
+      "response": {
+       "responseFormat": "file"
+      }
+     },
+     "timeout": 240000
+    }
+   },
+   "onError": "continueErrorOutput",
+   "retryOnFail": true,
+   "maxTries": 2,
+   "waitBetweenTries": 5000
+  },
+  {
+   "id": "3a9e2b43-0371-48d7-a01b-535b6bb18068",
+   "name": "PDF em texto",
+   "type": "n8n-nodes-base.extractFromFile",
+   "typeVersion": 1,
+   "position": [
+    1320,
+    -200
+   ],
+   "parameters": {
+    "operation": "binaryToPropery",
+    "destinationKey": "pdf",
+    "options": {}
+   }
+  },
+  {
+   "id": "84fb0f8a-a629-42b4-a567-480f68e8eb4b",
+   "name": "Enviar no grupo",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1540,
+    -200
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "=https://evo.example.com/message/sendMedia/{{ encodeURIComponent($('Start').first().json.test_instance || $('Preparar').first().json.evolution_instance_name) }}",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({ number: $('Start').first().json.test_number || $('Preparar').first().json.group_id, mediatype: 'document', mimetype: 'application/pdf', fileName: $('Documentos').item.json.file_name, caption: $('Documentos').item.json.caption, media: $json.pdf }) }}",
+    "options": {
+     "batching": {
+      "batch": {
+       "batchSize": 1,
+       "batchInterval": 5000
+      }
+     },
+     "timeout": 120000
+    }
+   },
+   "credentials": {
+    "httpHeaderAuth": {
+     "id": "6Vv3x2CbMJT0jyEx",
+     "name": "Https - Whatsapp - Evo - Agencia"
+    }
+   },
+   "onError": "continueErrorOutput"
+  },
+  {
+   "id": "c6f91301-cb82-4d7a-86b2-59f010472669",
+   "name": "Conferir envio",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1760,
+    -300
+   ],
+   "parameters": {
+    "jsCode": "return $input.all().map((it, i) => {\n  const r = it.json\n  const ok = !!(r && r.key && r.key.id)\n  const label = $('Documentos').itemMatching(i).json.doc_label\n  return { json: { ok, error: ok ? null : label + ': o WhatsApp não confirmou o envio' } }\n})"
+   }
+  },
+  {
+   "id": "38d76577-8223-4c9b-a0fe-f8f311db228f",
+   "name": "Erro envio",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1760,
+    -120
+   ],
+   "parameters": {
+    "jsCode": "return $input.all().map((it, i) => {\n  const e = it.json.error || {}\n  const msg = typeof e === 'string' ? e : (e.message || 'falha') + (e.description ? ' — ' + String(e.description).slice(0, 150) : '')\n  return { json: { ok: false, error: $('Documentos').itemMatching(i).json.doc_label + ': falha ao enviar no WhatsApp (' + msg + ')' } }\n})"
+   }
+  },
+  {
+   "id": "2548020c-9413-4d0e-bda4-9f7718783501",
+   "name": "Erro PDF",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1760,
+    60
+   ],
+   "parameters": {
+    "jsCode": "return $input.all().map((it, i) => {\n  const e = it.json.error || {}\n  const msg = typeof e === 'string' ? e : (e.message || 'falha')\n  return { json: { ok: false, error: $('Documentos').itemMatching(i).json.doc_label + ': falha ao gerar o PDF (' + msg + ')' } }\n})"
+   }
+  },
+  {
+   "id": "14526930-4eb3-45e7-bdc4-b9c5c1a1e98a",
+   "name": "Anotar",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1980,
+    -100
+   ],
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "SELECT report_monthly_note($1::bigint, $2::boolean, $3::text);",
+    "options": {
+     "queryReplacement": "={{ [$('Preparar').first().json.report_client_id, $json.ok, $json.error] }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "34acd983-1d8c-4278-b3b8-770030b1bcce",
+   "name": "Fechar",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    2200,
+    0
+   ],
+   "parameters": {
+    "resource": "database",
+    "operation": "executeQuery",
+    "query": "SELECT report_monthly_finish($1::bigint, $2::date, $3::boolean) AS r;",
+    "options": {
+     "queryReplacement": "={{ [$('Preparar').first().json.report_client_id, $('Preparar').first().json.p_from, !!$('Start').first().json.test_number] }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "id": "72167809-fedb-412a-8a14-5ce13d9f9c77",
+   "name": "Resposta",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    2420,
+    0
+   ],
+   "parameters": {
+    "jsCode": "const r = $input.first().json.r || {}\nreturn [{ json: { status: r.status || 'failed', message: r.message || null, sent: r.sent, total: r.total } }]"
+   }
+  },
+  {
+   "id": "3098baa8-e45b-4e9f-b134-1899ae5d56e0",
+   "name": "Não pronto",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    660,
+    200
+   ],
+   "parameters": {
+    "jsCode": "return [{ json: { status: 'failed', message: 'Cliente sem envio mensal configurado.' } }]"
+   }
+  }
+ ],
+ "connections": {
+  "Start": {
+   "main": [
+    [
+     {
+      "node": "Preparar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Preparar": {
+   "main": [
+    [
+     {
+      "node": "Pronto?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Pronto?": {
+   "main": [
+    [
+     {
+      "node": "Documentos",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Não pronto",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Documentos": {
+   "main": [
+    [
+     {
+      "node": "Tem documento?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Tem documento?": {
+   "main": [
+    [
+     {
+      "node": "Gerar PDF",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Fechar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Gerar PDF": {
+   "main": [
+    [
+     {
+      "node": "PDF em texto",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Erro PDF",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "PDF em texto": {
+   "main": [
+    [
+     {
+      "node": "Enviar no grupo",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Enviar no grupo": {
+   "main": [
+    [
+     {
+      "node": "Conferir envio",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Erro envio",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Conferir envio": {
+   "main": [
+    [
+     {
+      "node": "Anotar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Erro envio": {
+   "main": [
+    [
+     {
+      "node": "Anotar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Erro PDF": {
+   "main": [
+    [
+     {
+      "node": "Anotar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Anotar": {
+   "main": [
+    [
+     {
+      "node": "Fechar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Fechar": {
+   "main": [
+    [
+     {
+      "node": "Resposta",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1",
+  "saveDataSuccessExecution": "all",
+  "saveDataErrorExecution": "all",
+  "callerPolicy": "workflowsFromSameOwner"
+ }
+}

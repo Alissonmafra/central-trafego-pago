@@ -1,0 +1,192 @@
+{
+ "id": "funilSiteUtm0001",
+ "name": "[Funil] Leads do site (UTM) → Funil",
+ "nodes": [
+  {
+   "id": "eaaddec7-b818-4ba3-b2d4-5a8f4c423220",
+   "name": "A cada 5 min",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "minutes",
+       "minutesInterval": 5
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "8ecb36eb-ae12-4770-ade5-627440b08e61",
+   "name": "Ler planilha do site",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    220,
+    0
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "ID_DA_PLANILHA",
+     "mode": "list",
+     "cachedResultName": "Leads site Cliente Exemplo Sua Agência",
+     "cachedResultUrl": "https://docs.google.com/spreadsheets/d/ID_DA_PLANILHA/edit"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": "gid=0",
+     "mode": "list",
+     "cachedResultName": "Página1"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "id": "1VNCVyylAbgBXsgK",
+     "name": "Sheets - Sua Agência - Workspace"
+    }
+   },
+   "alwaysOutputData": true,
+   "onError": "continueRegularOutput"
+  },
+  {
+   "id": "43ae0f9e-0453-4f23-b47a-87341a5adb92",
+   "name": "Normalizar site",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    440,
+    0
+   ],
+   "parameters": {
+    "jsCode": "// Planilha do site: UTMs + status marcado à mão em colunas sem título (n8n chama de col_N)\nconst pick = (o, re) => {\n  for (const [k, v] of Object.entries(o)) if (re.test(k.trim())) return v == null ? '' : String(v).trim();\n  return '';\n};\nconst untitled = (o) => Object.entries(o)\n  .filter(([k]) => /^col_\\d+$/.test(k))\n  .map(([, v]) => String(v ?? '').trim())\n  .filter(Boolean);\nconst rows = $input.all().map(i => i.json).filter(r => r.row_number).map(r => ({\n  row_number: r.row_number,\n  date: pick(r, /^data$/i),\n  name: pick(r, /^nome/i),\n  phone: pick(r, /^whatsapp/i),\n  email: pick(r, /^e-?mail/i),\n  faturamento: pick(r, /^faturamento/i),\n  utm_source: pick(r, /^utm_source/i),\n  utm_medium: pick(r, /^utm_medium/i),\n  utm_campaign: pick(r, /^utm_campaign/i),\n  utm_content: pick(r, /^utm_cont/i),\n  utm_term: pick(r, /^utm_term/i),\n  utm_id: pick(r, /^utm_id/i),\n  status_manual: untitled(r).find(v => /agend|realizad|contrato|fechad|venda/i.test(v)) || '',\n  valor: untitled(r).find(v => /r\\$|^\\d[\\d.]*,\\d{2}$/i.test(v)) || '',\n}));\nreturn [{ json: { rows } }];"
+   }
+  },
+  {
+   "id": "c5df4d11-3ae5-4c2f-8118-c9fe3017098f",
+   "name": "Salvar site",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    660,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select funnel_ingest_sheet('site', $1::jsonb) as linhas",
+    "options": {
+     "queryReplacement": "={{ JSON.stringify($json.rows) }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "dc7fbd08-cb60-47cd-80e1-dcedbbd98e9f",
+   "name": "Consolidar funil",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    880,
+    0
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "select funnel_rebuild() as leads",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   }
+  },
+  {
+   "id": "bd77d018-a69b-4487-bccd-76601f1b7204",
+   "name": "Executar manualmente",
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    200
+   ],
+   "parameters": {}
+  }
+ ],
+ "connections": {
+  "Ler planilha do site": {
+   "main": [
+    [
+     {
+      "node": "Normalizar site",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Normalizar site": {
+   "main": [
+    [
+     {
+      "node": "Salvar site",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Salvar site": {
+   "main": [
+    [
+     {
+      "node": "Consolidar funil",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Executar manualmente": {
+   "main": [
+    [
+     {
+      "node": "Ler planilha do site",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "A cada 5 min": {
+   "main": [
+    [
+     {
+      "node": "Ler planilha do site",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": true,
+ "settings": {
+  "executionOrder": "v1",
+  "saveDataSuccessExecution": "none",
+  "saveDataErrorExecution": "all"
+ },
+ "pinData": {}
+}

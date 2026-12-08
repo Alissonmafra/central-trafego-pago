@@ -1,0 +1,364 @@
+{
+ "id": "gbpReputationWorker01",
+ "name": "GBP Reputation Worker",
+ "active": true,
+ "nodes": [
+  {
+   "id": "rw-sched",
+   "name": "Every Minute",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    200,
+    300
+   ],
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "minutes",
+       "minutesInterval": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "rw-claim",
+   "name": "Claim Analysis",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    420,
+    300
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "WITH c AS (UPDATE reputation_analyses SET status = 'running' WHERE id IN (SELECT id FROM reputation_analyses WHERE status = 'pending' ORDER BY id LIMIT 3 FOR UPDATE SKIP LOCKED) RETURNING id, gmb_location_id, period_days) SELECT * FROM c;",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "id": "rw-load",
+   "name": "Load Reviews",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    640,
+    300
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT $3::bigint AS analysis_id, g.title, g.locality, g.primary_category, COALESCE((SELECT json_agg(x) FROM (SELECT r.star_rating AS rating, r.review_create_time AS date, COALESCE(NULLIF(r.comment_pt, ''), r.comment) AS text FROM gmb_reviews r WHERE r.gmb_location_id = $1 AND COALESCE(NULLIF(r.comment_pt, ''), r.comment) IS NOT NULL AND ($2::int IS NULL OR r.review_create_time >= now() - ($2::int * interval '1 day')) ORDER BY r.review_create_time DESC LIMIT 300) x), '[]'::json) AS reviews FROM gmb_locations g WHERE g.id = $1;",
+    "options": {
+     "queryReplacement": "={{ [Number($json.gmb_location_id), $json.period_days == null ? null : Number($json.period_days), Number($json.id)] }}"
+    }
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "id": "rw-build",
+   "name": "Build Request",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    860,
+    300
+   ],
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "const SYSTEM = \"Voc\\u00ea \\u00e9 analista de reputa\\u00e7\\u00e3o de neg\\u00f3cios locais. Responda SOMENTE com JSON v\\u00e1lido.\";\nconst HEAD = \"Analise as avalia\\u00e7\\u00f5es abaixo (nota, data e texto) do neg\\u00f3cio \\\"{nome}\\\" (categoria: {categoria}, cidade: {cidade}).\\nResponda SOMENTE com JSON v\\u00e1lido no formato:\\n{\\n  \\\"score\\\": 0-100,\\n  \\\"status\\\": \\\"excelente|boa|regular|critica\\\",\\n  \\\"status_message\\\": \\\"frase curta\\\",\\n  \\\"strengths\\\": [\\\"...\\\"], \\\"vulnerabilities\\\": [\\\"...\\\"],\\n  \\\"sentiment\\\": {\\n    \\\"positive\\\": {\\\"summary\\\": \\\"...\\\", \\\"themes\\\": [{\\\"name\\\": \\\"...\\\", \\\"mentions\\\": n, \\\"quotes\\\": [\\\"trecho literal\\\"]}], \\\"emotions\\\": [\\\"...\\\"]},\\n    \\\"neutral\\\": {\\\"summary\\\": \\\"...\\\", \\\"themes\\\": [], \\\"emotions\\\": []},\\n    \\\"negative\\\": {\\\"summary\\\": \\\"...\\\", \\\"themes\\\": [], \\\"emotions\\\": []}\\n  },\\n  \\\"risks\\\": [{\\\"issue\\\": \\\"...\\\", \\\"risk\\\": \\\"baixo|moderado|perigoso|muito perigoso\\\", \\\"frequency\\\": \\\"baixa|media|alta\\\", \\\"quotes\\\": [\\\"trecho literal\\\"], \\\"action\\\": \\\"...\\\"}],\\n  \\\"products_mentioned\\\": [{\\\"name\\\": \\\"...\\\", \\\"attributes\\\": [\\\"...\\\"]}],\\n  \\\"opportunities\\\": [{\\\"title\\\": \\\"...\\\", \\\"benefit\\\": \\\"...\\\"}],\\n  \\\"context_analysis\\\": \\\"2 a 4 par\\u00e1grafos\\\"\\n}\\nRegras: use apenas o que est\\u00e1 nas avalia\\u00e7\\u00f5es; cita\\u00e7\\u00f5es devem ser trechos LITERAIS; n\\u00e3o invente n\\u00fameros; portugu\\u00eas do Brasil.\\nAvalia\\u00e7\\u00f5es:\\n\";\nconst out = [];\nfor (const it of $input.all()) {\n  const j = it.json || {};\n  const reviews = Array.isArray(j.reviews) ? j.reviews : [];\n  const lines = reviews.map((r) => `- [${r.rating ?? 'sem nota'}★] ${r.date ? String(r.date).slice(0, 10) : 'sem data'}: ${String(r.text).replace(/\\s+/g, ' ').trim()}`).join('\\n');\n  const user = HEAD.replace('{nome}', j.title || '').replace('{categoria}', j.primary_category || 'não informada').replace('{cidade}', j.locality || 'não informada') + lines;\n  out.push({ json: { analysis_id: j.analysis_id, body: { model: 'gpt-4o', temperature: 0.2, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: user }] } } });\n}\nreturn out;"
+   }
+  },
+  {
+   "parameters": {
+    "method": "POST",
+    "url": "https://api.openai.com/v1/chat/completions",
+    "authentication": "predefinedCredentialType",
+    "nodeCredentialType": "openAiApi",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify($('Build Request').item.json.body) }}",
+    "options": {
+     "timeout": 60000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    }
+   },
+   "id": "rw-call",
+   "name": "Call OpenAI",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1080,
+    300
+   ],
+   "credentials": {
+    "openAiApi": {
+     "name": "(configurar no n8n)"
+    }
+   },
+   "onError": "continueRegularOutput"
+  },
+  {
+   "id": "rw-save",
+   "name": "Parse Result",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1300,
+    300
+   ],
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "const q = (s) => String(s ?? '').replace(/'/g, \"''\");\nconst reqs = $('Build Request').all().map((i) => i.json);\nconst sqls = [];\n$input.all().forEach((it, i) => {\n  const id = reqs[i] ? reqs[i].analysis_id : null;\n  if (!id) return;\n  const resp = it.json || {};\n  const content = resp.body && resp.body.choices && resp.body.choices[0] && resp.body.choices[0].message ? resp.body.choices[0].message.content : null;\n  let parsed = null;\n  try { parsed = content ? JSON.parse(content) : null; } catch (e) { parsed = null; }\n  if (parsed && typeof parsed === 'object') {\n    sqls.push(`UPDATE reputation_analyses SET status = 'done', result = '${q(JSON.stringify(parsed))}'::jsonb, finished_at = now() WHERE id = ${Number(id)};`);\n  } else {\n    const msg = resp.statusCode && resp.statusCode >= 300 ? `Falha na IA (HTTP ${resp.statusCode})` : 'A IA não devolveu um resultado válido';\n    sqls.push(`UPDATE reputation_analyses SET status = 'error', error = '${q(msg)}', finished_at = now() WHERE id = ${Number(id)};`);\n  }\n});\nif (!sqls.length) return [{ json: { sql: 'SELECT 1;' } }];\nreturn [{ json: { sql: sqls.join('\\n') } }];"
+   }
+  },
+  {
+   "id": "rw-run",
+   "name": "Save Result",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    1520,
+    300
+   ],
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "={{ $json.sql }}",
+    "options": {}
+   },
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "id": "rw-claimed-gate",
+   "name": "Claimed?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2.2,
+   "position": [
+    420,
+    300
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose",
+      "version": 2
+     },
+     "conditions": [
+      {
+       "id": "has-id",
+       "leftValue": "={{ $json.id != null }}",
+       "rightValue": true,
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   }
+  },
+  {
+   "parameters": {
+    "method": "POST",
+    "url": "https://tokens.epuredigital.com.br/v1/chat/completions",
+    "authentication": "none",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({ ...$json.body, model: 'claude-sonnet-5-5' }) }}",
+    "options": {
+     "timeout": 60000,
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    },
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Authorization",
+       "value": "Bearer ***REMOVIDO***"
+      }
+     ]
+    }
+   },
+   "id": "ec3c970d-0a04-494d-9190-e03ac15cddb5",
+   "name": "Call Gateway (Claude)",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1080,
+    160
+   ],
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "strict"
+     },
+     "conditions": [
+      {
+       "id": "gw-ok",
+       "leftValue": "={{ $json.statusCode }}",
+       "rightValue": 200,
+       "operator": {
+        "type": "number",
+        "operation": "equals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "id": "59fb3822-7533-4586-b5d2-8041a15aa0ce",
+   "name": "Gateway OK?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    1100,
+    160
+   ]
+  }
+ ],
+ "connections": {
+  "Every Minute": {
+   "main": [
+    [
+     {
+      "node": "Claim Analysis",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Claim Analysis": {
+   "main": [
+    [
+     {
+      "node": "Claimed?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Claimed?": {
+   "main": [
+    [
+     {
+      "node": "Load Reviews",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    []
+   ]
+  },
+  "Load Reviews": {
+   "main": [
+    [
+     {
+      "node": "Build Request",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build Request": {
+   "main": [
+    [
+     {
+      "node": "Call Gateway (Claude)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call OpenAI": {
+   "main": [
+    [
+     {
+      "node": "Parse Result",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Parse Result": {
+   "main": [
+    [
+     {
+      "node": "Save Result",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call Gateway (Claude)": {
+   "main": [
+    [
+     {
+      "node": "Gateway OK?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Gateway OK?": {
+   "main": [
+    [
+     {
+      "node": "Parse Result",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Call OpenAI",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {}
+}

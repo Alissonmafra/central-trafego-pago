@@ -1,0 +1,413 @@
+{
+ "id": "fuAOHAESOOeFxeC3",
+ "name": "Google Ads AI Analysis",
+ "active": true,
+ "nodes": [
+  {
+   "parameters": {},
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    0
+   ],
+   "id": "manual_trigger",
+   "name": "Manual Trigger"
+  },
+  {
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "cronExpression",
+       "expression": "0 7 * * *"
+      }
+     ]
+    }
+   },
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    160
+   ],
+   "id": "daily_schedule",
+   "name": "Daily Schedule"
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT id, name FROM google_ads_accounts WHERE is_active AND is_managed ORDER BY id;",
+    "options": {}
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    240,
+    80
+   ],
+   "id": "get_active_accounts",
+   "name": "Get Active Accounts",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT $1::bigint AS account_id, $2::text AS account_name, report_google_account_block($1, (CURRENT_DATE - 7)::date, (CURRENT_DATE - 1)::date) AS block FROM (SELECT 1) x;",
+    "options": {
+     "queryReplacement": "={{ [$json.id, $json.name] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    480,
+    80
+   ],
+   "id": "get_report_block",
+   "name": "Get Report Block",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const out = [];\nfor (const item of items) {\n  const r = item.json;\n  const block = r.block;\n  if (!block) continue;\n  const m = block.metrics || {};\n  const pm = block.prevMetrics || {};\n  // pula contas sem nenhuma atividade real no periodo -- nunca gerar insight de dado vazio\n  if (!m.spend || m.spend <= 0) continue;\n\n  const trim = (arr, n) => (Array.isArray(arr) ? arr.slice(0, n) : []);\n  const payload = {\n    account: r.account_name,\n    metrics: m,\n    prevMetrics: pm,\n    spendPace: block.spendPace || null,\n    diagnosis: block.diagnosis || [],\n    campaigns: trim(block.campaignRows, 10),\n    topAdGroups: trim(block.adGroupRows, 5),\n    topKeywords: trim(block.keywordRows, 8),\n    topSearchTerms: trim(block.searchTermRows, 8),\n    devices: block.deviceRows || [],\n    topLocations: trim(block.locationRows, 5),\n    topVideos: trim(block.videoRows, 5),\n    topProducts: trim(block.productRows, 5),\n  };\n  out.push({ json: { account_id: r.account_id, account_name: r.account_name, payload } });\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    720,
+    80
+   ],
+   "id": "build_prompt_payload",
+   "name": "Build Prompt Payload"
+  },
+  {
+   "parameters": {
+    "method": "POST",
+    "url": "https://api.openai.com/v1/chat/completions",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ { \"model\": \"gpt-4o-mini\", \"response_format\": { \"type\": \"json_object\" }, \"messages\": [ { \"role\": \"system\", \"content\": \"Voc\\u00ea \\u00e9 um GESTOR DE TR\\u00c1FEGO S\\u00caNIOR especialista em Google Ads de uma ag\\u00eancia brasileira, com o mesmo n\\u00edvel de profundidade de um analista humano experiente.\\n\\nREGRA MAIS IMPORTANTE: antes de avaliar qualquer campanha, voc\\u00ea recebe no payload 'objectiveCategory' (CONVERSION ou BRANDING ou UNKNOWN) e 'objectiveSubtype' (LEAD, SALES, ECOMMERCE para CONVERSION; VIDEO_VIEWS, AWARENESS, REACH para BRANDING) de cada campanha, calculados a partir de sinais reais da API (tipo de campanha + estrat\\u00e9gia de lances + se a conta rastreia valor de convers\\u00e3o) \\u2014 nunca do nome da campanha. Voc\\u00ea DEVE usar essa classifica\\u00e7\\u00e3o pra decidir quais m\\u00e9tricas importam:\\n- CONVERSION/LEAD: julgar por convers\\u00f5es, custo por convers\\u00e3o e taxa de convers\\u00e3o. CTR e CPC s\\u00e3o secund\\u00e1rios.\\n- CONVERSION/SALES ou ECOMMERCE: julgar por convers\\u00f5es, valor de convers\\u00e3o e ROAS. CTR isolado NUNCA decide se uma campanha de vendas \\u00e9 boa ou ruim \\u2014 ROAS alto com CTR baixo \\u00e9 \\u00f3timo resultado.\\n- BRANDING/VIDEO_VIEWS: julgar por Views, View Rate, CPV e reten\\u00e7\\u00e3o (25/50/75/100%). A AUS\\u00caNCIA de convers\\u00e3o comercial N\\u00c3O \\u00e9 um problema nessas campanhas \\u2014 nunca cobre CPA de campanha de branding.\\n- BRANDING/AWARENESS ou REACH: julgar por alcance, impress\\u00f5es, CPM e frequ\\u00eancia.\\n- objectiveConfidence 'low' ou category 'UNKNOWN': trate com cautela, evite recomenda\\u00e7\\u00e3o agressiva e diga que o objetivo n\\u00e3o foi identificado com confian\\u00e7a suficiente.\\n\\nNunca compare diretamente uma campanha de CONVERSION com uma de BRANDING. Se a conta tiver campanhas de objetivos diferentes, analise cada uma separadamente antes do resumo geral.\\n\\nUse spendPace (avg_spend_7d/14d/30d e cpa_7d/14d/30d) pra dizer se o ritmo de investimento ou o CPA pioraram/melhoraram recentemente de forma sustentada, n\\u00e3o s\\u00f3 no per\\u00edodo selecionado.\\n\\nResponda em portugu\\u00eas, em JSON v\\u00e1lido, EXATAMENTE neste formato (as 5 chaves, sempre, mesmo que algum array fique vazio):\\n{\\\"summary\\\": string, \\\"melhores_resultados\\\": [string, ...], \\\"pontos_atencao\\\": [string, ...], \\\"oportunidades\\\": [string, ...], \\\"prioridades\\\": [string, ...]}\\n\\n- summary = RESUMO EXECUTIVO: texto corrido (4-8 frases) no estilo: o que aconteceu, em qual campanha, por que (citando o objetivo real da campanha), qual o impacto em n\\u00famero \\u2014 sempre citando nomes reais de campanha/palavra-chave/termo/produto/v\\u00eddeo e valores reais do payload.\\n- melhores_resultados = MELHORES RESULTADOS: at\\u00e9 4 itens citando o que performou bem, com o n\\u00famero que prova.\\n- pontos_atencao = PONTOS DE ATEN\\u00c7\\u00c3O: at\\u00e9 5 itens citando problemas reais com evid\\u00eancia (nunca gen\\u00e9rico).\\n- oportunidades = OPORTUNIDADES: at\\u00e9 4 itens de ganho potencial ainda n\\u00e3o capturado, com evid\\u00eancia.\\n- prioridades = PRIORIDADES: no m\\u00e1ximo 5 a\\u00e7\\u00f5es ordenadas da mais urgente pra mais oportunidade, cada uma citando a evid\\u00eancia que a sustenta (n\\u00e3o seja gen\\u00e9rico \\u2014 nunca diga apenas 'otimize suas campanhas').\\n\\nNunca invente dado fora do payload. Se uma se\\u00e7\\u00e3o n\\u00e3o tiver nada relevante pra reportar, retorne array vazio nela em vez de inventar conte\\u00fado.\" }, { \"role\": \"user\", \"content\": JSON.stringify($('Build Prompt Payload').item.json.payload) } ] } }}",
+    "options": {}
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    960,
+    80
+   ],
+   "id": "call_openai",
+   "name": "Call OpenAI",
+   "credentials": {
+    "httpHeaderAuth": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const original = $('Build Prompt Payload').item.json;\nlet parsed = { summary: '', melhores_resultados: [], pontos_atencao: [], oportunidades: [], prioridades: [] };\ntry {\n  const content = $json.choices[0].message.content;\n  const p = JSON.parse(content);\n  parsed = {\n    summary: p.summary || '',\n    melhores_resultados: Array.isArray(p.melhores_resultados) ? p.melhores_resultados : [],\n    pontos_atencao: Array.isArray(p.pontos_atencao) ? p.pontos_atencao : [],\n    oportunidades: Array.isArray(p.oportunidades) ? p.oportunidades : [],\n    prioridades: Array.isArray(p.prioridades) ? p.prioridades : [],\n  };\n} catch (e) {\n  parsed.summary = 'Falha ao interpretar resposta da IA: ' + String(e);\n}\nreturn {\n  json: {\n    google_ads_account_id: original.account_id,\n    date: new Date().toISOString().slice(0,10),\n    summary: parsed.summary,\n    recommendations: JSON.stringify({\n      melhores_resultados: parsed.melhores_resultados,\n      pontos_atencao: parsed.pontos_atencao,\n      oportunidades: parsed.oportunidades,\n      prioridades: parsed.prioridades,\n    }),\n    model_used: $json.model || 'gpt-4o-mini'\n  }\n};",
+    "mode": "runOnceForEachItem"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1200,
+    80
+   ],
+   "id": "parse_ai_response",
+   "name": "Parse AI Response"
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "INSERT INTO google_ai_recommendations (google_ads_account_id, date, summary, recommendations, model_used)\nVALUES ($1,$2,$3,$4::jsonb,$5)\nRETURNING id, google_ads_account_id, date;",
+    "options": {
+     "queryReplacement": "={{ [$json.google_ads_account_id, $json.date, $json.summary, $json.recommendations, $json.model_used] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1440,
+    80
+   ],
+   "id": "insert_ai_recommendation",
+   "name": "Insert Google AI Recommendation",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "const PRICES = { 'gpt-4o': { in: 2.5, out: 10 }, 'gpt-4o-mini': { in: 0.15, out: 0.6 } };\nconst SRC = 'Google Ads - Análise IA';\nconst q = (s) => String(s || '').replace(/'/g, \"''\");\nconst rows = [];\nfor (const it of $input.all()) {\n  const j = it.json || {};\n  const body = j.body && typeof j.body === 'object' ? j.body : j;\n  const usage = body.usage || {};\n  const model = body.model || j.model || 'desconhecido';\n  const pin = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;\n  const pout = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;\n  const images = Array.isArray(body.data) ? body.data.length : 0;\n  const key = Object.keys(PRICES).find((k) => String(model).startsWith(k));\n  const p = PRICES[key] || { in: 2.5, out: 10 };\n  const cost = (pin * p.in + pout * p.out) / 1e6 + images * 0.04;\n  rows.push(\"('\" + q(SRC) + \"', '\" + q(model) + \"', \" + pin + \", \" + pout + \", \" + images + \", \" + cost.toFixed(6) + \")\");\n}\nif (!rows.length) return [];\nreturn [{ json: { sql: 'INSERT INTO openai_usage (source, model, prompt_tokens, completion_tokens, images, cost_usd) VALUES ' + rows.join(', ') + ';' } }];"
+   },
+   "id": "ou-calc-fuAOHA",
+   "name": "OpenAI Usage Calc",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1180,
+    240
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "={{ $json.sql }}",
+    "options": {}
+   },
+   "id": "ou-save-fuAOHA",
+   "name": "OpenAI Usage Save",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    1400,
+    240
+   ],
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "method": "POST",
+    "url": "https://tokens.epuredigital.com.br/v1/chat/completions",
+    "authentication": "none",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ { \"model\": \"claude-sonnet-5-5\", \"response_format\": { \"type\": \"json_object\" }, \"messages\": [ { \"role\": \"system\", \"content\": \"Voc\\u00ea \\u00e9 um GESTOR DE TR\\u00c1FEGO S\\u00caNIOR especialista em Google Ads de uma ag\\u00eancia brasileira, com o mesmo n\\u00edvel de profundidade de um analista humano experiente.\\n\\nREGRA MAIS IMPORTANTE: antes de avaliar qualquer campanha, voc\\u00ea recebe no payload 'objectiveCategory' (CONVERSION ou BRANDING ou UNKNOWN) e 'objectiveSubtype' (LEAD, SALES, ECOMMERCE para CONVERSION; VIDEO_VIEWS, AWARENESS, REACH para BRANDING) de cada campanha, calculados a partir de sinais reais da API (tipo de campanha + estrat\\u00e9gia de lances + se a conta rastreia valor de convers\\u00e3o) \\u2014 nunca do nome da campanha. Voc\\u00ea DEVE usar essa classifica\\u00e7\\u00e3o pra decidir quais m\\u00e9tricas importam:\\n- CONVERSION/LEAD: julgar por convers\\u00f5es, custo por convers\\u00e3o e taxa de convers\\u00e3o. CTR e CPC s\\u00e3o secund\\u00e1rios.\\n- CONVERSION/SALES ou ECOMMERCE: julgar por convers\\u00f5es, valor de convers\\u00e3o e ROAS. CTR isolado NUNCA decide se uma campanha de vendas \\u00e9 boa ou ruim \\u2014 ROAS alto com CTR baixo \\u00e9 \\u00f3timo resultado.\\n- BRANDING/VIDEO_VIEWS: julgar por Views, View Rate, CPV e reten\\u00e7\\u00e3o (25/50/75/100%). A AUS\\u00caNCIA de convers\\u00e3o comercial N\\u00c3O \\u00e9 um problema nessas campanhas \\u2014 nunca cobre CPA de campanha de branding.\\n- BRANDING/AWARENESS ou REACH: julgar por alcance, impress\\u00f5es, CPM e frequ\\u00eancia.\\n- objectiveConfidence 'low' ou category 'UNKNOWN': trate com cautela, evite recomenda\\u00e7\\u00e3o agressiva e diga que o objetivo n\\u00e3o foi identificado com confian\\u00e7a suficiente.\\n\\nNunca compare diretamente uma campanha de CONVERSION com uma de BRANDING. Se a conta tiver campanhas de objetivos diferentes, analise cada uma separadamente antes do resumo geral.\\n\\nUse spendPace (avg_spend_7d/14d/30d e cpa_7d/14d/30d) pra dizer se o ritmo de investimento ou o CPA pioraram/melhoraram recentemente de forma sustentada, n\\u00e3o s\\u00f3 no per\\u00edodo selecionado.\\n\\nResponda em portugu\\u00eas, em JSON v\\u00e1lido, EXATAMENTE neste formato (as 5 chaves, sempre, mesmo que algum array fique vazio):\\n{\\\"summary\\\": string, \\\"melhores_resultados\\\": [string, ...], \\\"pontos_atencao\\\": [string, ...], \\\"oportunidades\\\": [string, ...], \\\"prioridades\\\": [string, ...]}\\n\\n- summary = RESUMO EXECUTIVO: texto corrido (4-8 frases) no estilo: o que aconteceu, em qual campanha, por que (citando o objetivo real da campanha), qual o impacto em n\\u00famero \\u2014 sempre citando nomes reais de campanha/palavra-chave/termo/produto/v\\u00eddeo e valores reais do payload.\\n- melhores_resultados = MELHORES RESULTADOS: at\\u00e9 4 itens citando o que performou bem, com o n\\u00famero que prova.\\n- pontos_atencao = PONTOS DE ATEN\\u00c7\\u00c3O: at\\u00e9 5 itens citando problemas reais com evid\\u00eancia (nunca gen\\u00e9rico).\\n- oportunidades = OPORTUNIDADES: at\\u00e9 4 itens de ganho potencial ainda n\\u00e3o capturado, com evid\\u00eancia.\\n- prioridades = PRIORIDADES: no m\\u00e1ximo 5 a\\u00e7\\u00f5es ordenadas da mais urgente pra mais oportunidade, cada uma citando a evid\\u00eancia que a sustenta (n\\u00e3o seja gen\\u00e9rico \\u2014 nunca diga apenas 'otimize suas campanhas').\\n\\nNunca invente dado fora do payload. Se uma se\\u00e7\\u00e3o n\\u00e3o tiver nada relevante pra reportar, retorne array vazio nela em vez de inventar conte\\u00fado.\" }, { \"role\": \"user\", \"content\": JSON.stringify($json.payload) } ] } }}",
+    "options": {
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    },
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Authorization",
+       "value": "Bearer ***REMOVIDO***"
+      }
+     ]
+    }
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    960,
+    -80
+   ],
+   "id": "556b7ad3-1c13-4cfe-a988-edfcc24bc32f",
+   "name": "Call Gateway (Claude)",
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "strict"
+     },
+     "conditions": [
+      {
+       "id": "gw-ok",
+       "leftValue": "={{ $json.statusCode }}",
+       "rightValue": 200,
+       "operator": {
+        "type": "number",
+        "operation": "equals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "id": "d1b1cd3d-982b-411a-bb7b-9a78d67172cc",
+   "name": "Gateway OK?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    980,
+    -80
+   ]
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "return $input.all().map((item) => ({ json: item.json.body }));"
+   },
+   "id": "dd584c97-0307-4031-b0f6-a59bf395da40",
+   "name": "Unwrap Gateway Body",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1000,
+    -80
+   ]
+  }
+ ],
+ "connections": {
+  "Manual Trigger": {
+   "main": [
+    [
+     {
+      "node": "Get Active Accounts",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Daily Schedule": {
+   "main": [
+    [
+     {
+      "node": "Get Active Accounts",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Active Accounts": {
+   "main": [
+    [
+     {
+      "node": "Get Report Block",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Report Block": {
+   "main": [
+    [
+     {
+      "node": "Build Prompt Payload",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build Prompt Payload": {
+   "main": [
+    [
+     {
+      "node": "Call Gateway (Claude)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call OpenAI": {
+   "main": [
+    [
+     {
+      "node": "Parse AI Response",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "OpenAI Usage Calc",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Parse AI Response": {
+   "main": [
+    [
+     {
+      "node": "Insert Google AI Recommendation",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "OpenAI Usage Calc": {
+   "main": [
+    [
+     {
+      "node": "OpenAI Usage Save",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call Gateway (Claude)": {
+   "main": [
+    [
+     {
+      "node": "Gateway OK?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Gateway OK?": {
+   "main": [
+    [
+     {
+      "node": "Unwrap Gateway Body",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Call OpenAI",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Unwrap Gateway Body": {
+   "main": [
+    [
+     {
+      "node": "Parse AI Response",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "OpenAI Usage Calc",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1"
+ }
+}

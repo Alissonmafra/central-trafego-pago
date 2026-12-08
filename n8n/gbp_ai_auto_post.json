@@ -1,0 +1,205 @@
+[
+ {
+  "id": "gbpAiAutoPost001",
+  "name": "GBP AI Auto Post",
+  "active": true,
+  "nodes": [
+   {
+    "parameters": {
+     "rule": {
+      "interval": [
+       {
+        "field": "cronExpression",
+        "expression": "40 9 * * 1-5"
+       }
+      ]
+     }
+    },
+    "type": "n8n-nodes-base.scheduleTrigger",
+    "typeVersion": 1.2,
+    "position": [
+     0,
+     0
+    ],
+    "id": "segunda_09h40",
+    "name": "Segunda 09h40"
+   },
+   {
+    "parameters": {},
+    "type": "n8n-nodes-base.manualTrigger",
+    "typeVersion": 1,
+    "position": [
+     0,
+     160
+    ],
+    "id": "manual_trigger",
+    "name": "Manual Trigger"
+   },
+   {
+    "parameters": {
+     "operation": "executeQuery",
+     "query": "SELECT gbp_ai_autopost_request() AS pedidos;",
+     "options": {}
+    },
+    "type": "n8n-nodes-base.postgres",
+    "typeVersion": 2.6,
+    "position": [
+     220,
+     0
+    ],
+    "id": "pedir_textos",
+    "name": "Pedir Textos",
+    "credentials": {
+     "postgres": {
+      "id": "PzqW3Si2oa5ASVHV",
+      "name": "Postgres - meta_ads_bi"
+     }
+    }
+   },
+   {
+    "parameters": {
+     "amount": 15,
+     "unit": "minutes"
+    },
+    "type": "n8n-nodes-base.wait",
+    "typeVersion": 1.1,
+    "position": [
+     440,
+     0
+    ],
+    "id": "esperar_ia",
+    "name": "Esperar IA",
+    "webhookId": "gbp-ai-auto-wait"
+   },
+   {
+    "parameters": {
+     "operation": "executeQuery",
+     "query": "SELECT gbp_ai_autopost_collect() AS total;",
+     "options": {}
+    },
+    "type": "n8n-nodes-base.postgres",
+    "typeVersion": 2.6,
+    "position": [
+     660,
+     0
+    ],
+    "id": "montar_postagens",
+    "name": "Montar Postagens",
+    "credentials": {
+     "postgres": {
+      "id": "PzqW3Si2oa5ASVHV",
+      "name": "Postgres - meta_ads_bi"
+     }
+    }
+   },
+   {
+    "parameters": {
+     "jsCode": "const t = Number($input.first().json.total || 0);\nif (!t) return [];\nreturn [{ json: { mensagem: `🤖 *Postagens criadas por IA para aprovar*\\n\\n${t} postagem(ns) de perfis sem foto recente no Instagram. Nada é publicado sem aprovação.\\n\\nhttps://ads.example.com/gbp/aprovar-postagens` } }];"
+    },
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     880,
+     0
+    ],
+    "id": "montar_aviso",
+    "name": "Montar Aviso"
+   },
+   {
+    "parameters": {
+     "resource": "messages-api",
+     "instanceName": "Agencia",
+     "remoteJid": "5500000000000@s.whatsapp.net",
+     "messageText": "={{ $json.mensagem }}",
+     "options_message": {}
+    },
+    "type": "n8n-nodes-evolution-api.evolutionApi",
+    "typeVersion": 1,
+    "position": [
+     1100,
+     0
+    ],
+    "id": "avisar_no_whatsapp",
+    "name": "Avisar no WhatsApp",
+    "onError": "continueRegularOutput",
+    "credentials": {
+     "evolutionApi": {
+      "id": "N7mmzP2sS871dsYE",
+      "name": "Evo Sua Agência"
+     }
+    }
+   }
+  ],
+  "connections": {
+   "Segunda 09h40": {
+    "main": [
+     [
+      {
+       "node": "Pedir Textos",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Manual Trigger": {
+    "main": [
+     [
+      {
+       "node": "Pedir Textos",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Pedir Textos": {
+    "main": [
+     [
+      {
+       "node": "Esperar IA",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Esperar IA": {
+    "main": [
+     [
+      {
+       "node": "Montar Postagens",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Montar Postagens": {
+    "main": [
+     [
+      {
+       "node": "Montar Aviso",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Montar Aviso": {
+    "main": [
+     [
+      {
+       "node": "Avisar no WhatsApp",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   }
+  },
+  "settings": {
+   "executionOrder": "v1"
+  }
+ }
+]

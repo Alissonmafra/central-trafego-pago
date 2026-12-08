@@ -1,0 +1,192 @@
+{
+ "id": "gbpHealthRefresh1",
+ "name": "GBP Health Refresh (atualiza antes da análise)",
+ "nodes": [
+  {
+   "id": "8ee9cc83-8b46-4897-a310-c4c3efbe5e82",
+   "name": "A cada minuto",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "minutes",
+       "minutesInterval": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "3a7e2b16-62cc-4ab0-8f24-4976aefc0379",
+   "name": "Executar manualmente",
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    200
+   ],
+   "parameters": {}
+  },
+  {
+   "id": "69a0eff5-6d82-4c3c-821b-9e66d74e6289",
+   "name": "Liberar presos",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    220,
+    0
+   ],
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "alwaysOutputData": true,
+   "executeOnce": true,
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "-- Segurança: pedido esperando atualização há mais de 4 min segue para a análise com os dados salvos\nUPDATE gbp_health_check_jobs SET status = 'pending'\nWHERE status = 'running' AND job_type = 'collect_and_evaluate' AND health_check_id IS NULL\n  AND refresh_started_at IS NOT NULL AND refresh_started_at < now() - interval '4 minutes'\nRETURNING id;",
+    "options": {}
+   }
+  },
+  {
+   "id": "f0e5e05d-7b6f-4abf-ab13-c84de22d6c96",
+   "name": "Pegar pedidos",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    440,
+    0
+   ],
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "executeOnce": true,
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "UPDATE gbp_health_check_jobs SET refresh_started_at = now()\nWHERE id IN (\n  SELECT id FROM gbp_health_check_jobs\n  WHERE status = 'running' AND job_type = 'collect_and_evaluate' AND refresh_started_at IS NULL\n  ORDER BY id LIMIT 3 FOR UPDATE SKIP LOCKED)\nRETURNING id, gmb_location_id;",
+    "options": {}
+   }
+  },
+  {
+   "id": "7135da62-84d5-43fc-9a9a-8afdd17913f9",
+   "name": "Atualizar do Google",
+   "type": "n8n-nodes-base.executeWorkflow",
+   "typeVersion": 1.2,
+   "position": [
+    660,
+    0
+   ],
+   "onError": "continueRegularOutput",
+   "parameters": {
+    "workflowId": {
+     "__rl": true,
+     "value": "gbpRefreshLoc01",
+     "mode": "id"
+    },
+    "mode": "each",
+    "options": {
+     "waitForSubWorkflow": true
+    }
+   }
+  },
+  {
+   "id": "da09244c-5f69-415c-bed6-15c0bbc84add",
+   "name": "Soltar para a análise",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    880,
+    0
+   ],
+   "credentials": {
+    "postgres": {
+     "id": "PzqW3Si2oa5ASVHV",
+     "name": "Postgres - meta_ads_bi"
+    }
+   },
+   "executeOnce": true,
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "UPDATE gbp_health_check_jobs SET status = 'pending'\nWHERE id = ANY($1::bigint[]) AND status = 'running' AND health_check_id IS NULL\nRETURNING id;",
+    "options": {
+     "queryReplacement": "={{ [ '{' + $('Pegar pedidos').all().map(i => i.json.id).join(',') + '}' ] }}"
+    }
+   }
+  }
+ ],
+ "connections": {
+  "A cada minuto": {
+   "main": [
+    [
+     {
+      "node": "Liberar presos",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Executar manualmente": {
+   "main": [
+    [
+     {
+      "node": "Liberar presos",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Liberar presos": {
+   "main": [
+    [
+     {
+      "node": "Pegar pedidos",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Pegar pedidos": {
+   "main": [
+    [
+     {
+      "node": "Atualizar do Google",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Atualizar do Google": {
+   "main": [
+    [
+     {
+      "node": "Soltar para a análise",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": true,
+ "settings": {
+  "executionOrder": "v1",
+  "saveDataSuccessExecution": "none",
+  "saveDataErrorExecution": "all"
+ },
+ "pinData": {}
+}

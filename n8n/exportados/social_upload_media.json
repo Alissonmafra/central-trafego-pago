@@ -1,0 +1,223 @@
+{
+ "id": "socialUploadMedia01",
+ "name": "Social Upload Media",
+ "active": true,
+ "nodes": [
+  {
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "social-upload-media",
+    "responseMode": "responseNode",
+    "options": {
+     "binaryData": true
+    }
+   },
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    0
+   ],
+   "id": "webhook",
+   "name": "Webhook"
+  },
+  {
+   "parameters": {
+    "method": "GET",
+    "url": "https://ads.example.com/api/instagram_accounts?select=id&limit=1",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Authorization",
+       "value": "={{ $('Webhook').first().json.headers.authorization }}"
+      }
+     ]
+    },
+    "options": {
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    }
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    220,
+    0
+   ],
+   "id": "check_login",
+   "name": "Check Login"
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "strict"
+     },
+     "conditions": [
+      {
+       "id": "logged",
+       "leftValue": "={{ $json.statusCode }}",
+       "rightValue": 200,
+       "operator": {
+        "type": "number",
+        "operation": "equals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    440,
+    0
+   ],
+   "id": "logged_in",
+   "name": "Logged In?"
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "const src = $('Webhook').first();\nconst bin = src.binary && src.binary.file;\nif (!bin) throw new Error('nenhum arquivo enviado');\nconst allowed = { 'image/jpeg': 'jpg', 'image/png': 'png', 'video/mp4': 'mp4', 'video/quicktime': 'mov' };\nconst ext = allowed[bin.mimeType];\nif (!ext) throw new Error('tipo de mídia não permitido');\nconst key = 'social-uploads/' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.' + ext;\nreturn [{ json: { key }, binary: { data: bin } }];"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    660,
+    -80
+   ],
+   "id": "prepare_file",
+   "name": "Prepare File"
+  },
+  {
+   "parameters": {
+    "operation": "upload",
+    "bucketName": "meta-ads-bi",
+    "fileName": "={{ $json.key }}",
+    "binaryData": true,
+    "binaryPropertyName": "data"
+   },
+   "type": "n8n-nodes-base.s3",
+   "typeVersion": 1,
+   "position": [
+    880,
+    -80
+   ],
+   "id": "upload_bucket",
+   "name": "Upload To Bucket",
+   "credentials": {
+    "s3": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "respondWith": "json",
+    "responseBody": "={{ JSON.stringify({ url: 'https://stres.example.com/meta-ads-bi/' + $('Prepare File').first().json.key }) }}",
+    "options": {
+     "responseCode": 200
+    }
+   },
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1,
+   "position": [
+    1100,
+    -80
+   ],
+   "id": "respond_ok",
+   "name": "Respond OK"
+  },
+  {
+   "parameters": {
+    "respondWith": "json",
+    "responseBody": "={{ JSON.stringify({ error: 'unauthorized' }) }}",
+    "options": {
+     "responseCode": 401
+    }
+   },
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1,
+   "position": [
+    660,
+    120
+   ],
+   "id": "respond_unauthorized",
+   "name": "Respond Unauthorized"
+  }
+ ],
+ "connections": {
+  "Webhook": {
+   "main": [
+    [
+     {
+      "node": "Check Login",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Check Login": {
+   "main": [
+    [
+     {
+      "node": "Logged In?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Logged In?": {
+   "main": [
+    [
+     {
+      "node": "Prepare File",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Respond Unauthorized",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Prepare File": {
+   "main": [
+    [
+     {
+      "node": "Upload To Bucket",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Upload To Bucket": {
+   "main": [
+    [
+     {
+      "node": "Respond OK",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {}
+}

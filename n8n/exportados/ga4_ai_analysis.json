@@ -1,0 +1,413 @@
+{
+ "id": "rYkX6bOPZNiXWABP",
+ "name": "GA4 AI Analysis",
+ "active": true,
+ "nodes": [
+  {
+   "parameters": {},
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    0
+   ],
+   "id": "manual_trigger",
+   "name": "Manual Trigger"
+  },
+  {
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "cronExpression",
+       "expression": "0 7 * * *"
+      }
+     ]
+    }
+   },
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    200
+   ],
+   "id": "schedule_trigger",
+   "name": "Daily Schedule"
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT id, property_name AS name FROM ga4_properties WHERE is_active AND is_managed ORDER BY id;",
+    "options": {}
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    220,
+    100
+   ],
+   "id": "get_active_properties",
+   "name": "Get Active Properties",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "SELECT $1::bigint AS property_id, $2::text AS property_name, report_ga4_ai_block($1, (CURRENT_DATE - 7)::date, (CURRENT_DATE - 1)::date) AS block FROM (SELECT 1) x;",
+    "options": {
+     "queryReplacement": "={{ [$json.id, $json.name] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    440,
+    100
+   ],
+   "id": "get_report_block",
+   "name": "Get Report Block",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const out = [];\nfor (const item of items) {\n  const r = item.json;\n  const block = r.block;\n  if (!block) continue;\n  const m = block.metrics || {};\n  // pula propriedades sem nenhuma sessão no período -- nunca gerar insight de dado vazio\n  if (!m.sessions || m.sessions <= 0) continue;\n  const trim = (arr, n) => (Array.isArray(arr) ? arr.slice(0, n) : []);\n  const payload = {\n    property: r.property_name,\n    businessObjective: block.businessObjective,\n    metrics: m,\n    prevMetrics: block.prevMetrics || {},\n    byChannel: trim(block.byChannel, 10),\n    ecommerce: block.ecommerce || null,\n    leads: block.leads,\n    topLandingPages: trim(block.topLandingPages, 8),\n    topCities: trim(block.topCities, 5),\n    keyEvents: block.keyEvents || [],\n  };\n  out.push({ json: { property_id: r.property_id, property_name: r.property_name, payload } });\n}\nreturn out;"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    660,
+    100
+   ],
+   "id": "build_prompt_payload",
+   "name": "Build Prompt Payload"
+  },
+  {
+   "parameters": {
+    "method": "POST",
+    "url": "https://api.openai.com/v1/chat/completions",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ { \"model\": \"gpt-4o-mini\", \"response_format\": { \"type\": \"json_object\" }, \"messages\": [ { \"role\": \"system\", \"content\": \"Voc\\u00ea \\u00e9 um ANALISTA S\\u00caNIOR DE GA4 de uma ag\\u00eancia brasileira de tr\\u00e1fego pago, com o mesmo n\\u00edvel de profundidade de um analista humano experiente em comportamento, aquisi\\u00e7\\u00e3o e convers\\u00e3o.\\n\\nREGRA MAIS IMPORTANTE: voc\\u00ea recebe no payload 'businessObjective' (LEAD_GENERATION, ECOMMERCE, CONTENT ou OTHER), calculado a partir de sinais reais (se a propriedade teve compras reais no per\\u00edodo = ECOMMERCE; se teve eventos classificados como lead pelo usu\\u00e1rio = LEAD_GENERATION; caso contr\\u00e1rio CONTENT). Use isso pra decidir o que importa:\\n- LEAD_GENERATION: julgar por leads, taxa sess\\u00e3o\\u2192lead, origem/campanha/landing page que geram lead. N\\u00e3o julgue por tempo de engajamento isoladamente.\\n- ECOMMERCE: julgar por receita, compras, ticket m\\u00e9dio, taxa de compra, e a maior perda no funil View Item \\u2192 Add To Cart \\u2192 Checkout \\u2192 Purchase (o campo 'ecommerce' do payload j\\u00e1 traz os totais dessas etapas \\u2014 identifique onde a queda percentual \\u00e9 maior).\\n- CONTENT: julgar por usu\\u00e1rios, sess\\u00f5es engajadas, taxa de engajamento, tempo, eventos.\\n- Nunca considere uma propriedade ruim s\\u00f3 por n\\u00e3o ter vendas, se o objetivo real dela n\\u00e3o \\u00e9 venda.\\n\\nPRINC\\u00cdPIO DE CAUSA (nunca pare no sintoma): se leads/compras ca\\u00edram, investigue primeiro se sess\\u00f5es ca\\u00edram junto. Se sess\\u00f5es subiram mas convers\\u00e3o caiu, o problema \\u00e9 convers\\u00e3o p\\u00f3s-clique, n\\u00e3o aquisi\\u00e7\\u00e3o \\u2014 diga isso explicitamente. Se sess\\u00f5es e visualiza\\u00e7\\u00f5es de p\\u00e1gina ficaram est\\u00e1veis mas um evento principal despencou, suspeite de problema de rastreamento antes de concluir queda real (n\\u00e3o afirme como certeza, diga que vale verificar).\\n\\nNunca confunda 'aquisi\\u00e7\\u00e3o da sess\\u00e3o' (o que trouxe esta sess\\u00e3o) com 'primeira aquisi\\u00e7\\u00e3o do usu\\u00e1rio' (como ele conheceu a empresa) \\u2014 s\\u00e3o coisas diferentes, n\\u00e3o misture.\\n\\nCite sempre nomes reais (canal, campanha, p\\u00e1gina, cidade, produto) e n\\u00fameros reais do payload. Nunca invente dado fora do payload. Se uma se\\u00e7\\u00e3o n\\u00e3o tiver nada relevante, retorne array vazio nela.\\n\\nResponda em portugu\\u00eas, em JSON v\\u00e1lido, EXATAMENTE neste formato:\\n{\\\"summary\\\": string, \\\"melhores_resultados\\\": [string, ...], \\\"pontos_atencao\\\": [string, ...], \\\"oportunidades\\\": [string, ...], \\\"prioridades\\\": [string, ...]}\\n\\n- summary = RESUMO EXECUTIVO: 4-8 frases, citando n\\u00fameros e nomes reais.\\n- melhores_resultados: at\\u00e9 4 itens do que performou bem, com o n\\u00famero que prova.\\n- pontos_atencao: at\\u00e9 5 itens de problemas reais com evid\\u00eancia (nunca gen\\u00e9rico).\\n- oportunidades: at\\u00e9 4 itens de ganho potencial ainda n\\u00e3o capturado, com evid\\u00eancia.\\n- prioridades: no m\\u00e1ximo 5 a\\u00e7\\u00f5es ordenadas da mais urgente pra mais oportunidade, cada uma citando a evid\\u00eancia (nunca diga apenas 'otimize seu site').\" }, { \"role\": \"user\", \"content\": JSON.stringify($('Build Prompt Payload').item.json.payload) } ] } }}",
+    "options": {}
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    880,
+    100
+   ],
+   "id": "call_openai",
+   "name": "Call OpenAI",
+   "credentials": {
+    "httpHeaderAuth": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "jsCode": "const original = $('Build Prompt Payload').item.json;\nlet parsed = { summary: '', melhores_resultados: [], pontos_atencao: [], oportunidades: [], prioridades: [] };\ntry {\n  const content = $json.choices[0].message.content;\n  const p = JSON.parse(content);\n  parsed = {\n    summary: p.summary || '',\n    melhores_resultados: Array.isArray(p.melhores_resultados) ? p.melhores_resultados : [],\n    pontos_atencao: Array.isArray(p.pontos_atencao) ? p.pontos_atencao : [],\n    oportunidades: Array.isArray(p.oportunidades) ? p.oportunidades : [],\n    prioridades: Array.isArray(p.prioridades) ? p.prioridades : [],\n  };\n} catch (e) {\n  parsed.summary = 'Falha ao interpretar resposta da IA: ' + String(e);\n}\nreturn {\n  json: {\n    ga4_property_id: original.property_id,\n    date: new Date().toISOString().slice(0,10),\n    summary: parsed.summary,\n    recommendations: JSON.stringify({\n      melhores_resultados: parsed.melhores_resultados,\n      pontos_atencao: parsed.pontos_atencao,\n      oportunidades: parsed.oportunidades,\n      prioridades: parsed.prioridades,\n    }),\n    model_used: $json.model || 'gpt-4o-mini'\n  }\n};",
+    "mode": "runOnceForEachItem"
+   },
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1100,
+    100
+   ],
+   "id": "parse_ai_response",
+   "name": "Parse AI Response"
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "INSERT INTO ga4_ai_recommendations (ga4_property_id, date, summary, recommendations, model_used)\nVALUES ($1,$2,$3,$4::jsonb,$5)\nRETURNING id, ga4_property_id, date;",
+    "options": {
+     "queryReplacement": "={{ [$json.ga4_property_id, $json.date, $json.summary, $json.recommendations, $json.model_used] }}"
+    }
+   },
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.5,
+   "position": [
+    1320,
+    100
+   ],
+   "id": "insert_ga4_ai_recommendation",
+   "name": "Insert GA4 AI Recommendation",
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "const PRICES = { 'gpt-4o': { in: 2.5, out: 10 }, 'gpt-4o-mini': { in: 0.15, out: 0.6 } };\nconst SRC = 'GA4 - Análise IA';\nconst q = (s) => String(s || '').replace(/'/g, \"''\");\nconst rows = [];\nfor (const it of $input.all()) {\n  const j = it.json || {};\n  const body = j.body && typeof j.body === 'object' ? j.body : j;\n  const usage = body.usage || {};\n  const model = body.model || j.model || 'desconhecido';\n  const pin = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;\n  const pout = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;\n  const images = Array.isArray(body.data) ? body.data.length : 0;\n  const key = Object.keys(PRICES).find((k) => String(model).startsWith(k));\n  const p = PRICES[key] || { in: 2.5, out: 10 };\n  const cost = (pin * p.in + pout * p.out) / 1e6 + images * 0.04;\n  rows.push(\"('\" + q(SRC) + \"', '\" + q(model) + \"', \" + pin + \", \" + pout + \", \" + images + \", \" + cost.toFixed(6) + \")\");\n}\nif (!rows.length) return [];\nreturn [{ json: { sql: 'INSERT INTO openai_usage (source, model, prompt_tokens, completion_tokens, images, cost_usd) VALUES ' + rows.join(', ') + ';' } }];"
+   },
+   "id": "ou-calc-rYkX6b",
+   "name": "OpenAI Usage Calc",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1100,
+    260
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "executeQuery",
+    "query": "={{ $json.sql }}",
+    "options": {}
+   },
+   "id": "ou-save-rYkX6b",
+   "name": "OpenAI Usage Save",
+   "type": "n8n-nodes-base.postgres",
+   "typeVersion": 2.6,
+   "position": [
+    1320,
+    260
+   ],
+   "credentials": {
+    "postgres": {
+     "name": "(configurar no n8n)"
+    }
+   }
+  },
+  {
+   "parameters": {
+    "method": "POST",
+    "url": "https://tokens.epuredigital.com.br/v1/chat/completions",
+    "authentication": "none",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ { \"model\": \"claude-sonnet-5-5\", \"response_format\": { \"type\": \"json_object\" }, \"messages\": [ { \"role\": \"system\", \"content\": \"Voc\\u00ea \\u00e9 um ANALISTA S\\u00caNIOR DE GA4 de uma ag\\u00eancia brasileira de tr\\u00e1fego pago, com o mesmo n\\u00edvel de profundidade de um analista humano experiente em comportamento, aquisi\\u00e7\\u00e3o e convers\\u00e3o.\\n\\nREGRA MAIS IMPORTANTE: voc\\u00ea recebe no payload 'businessObjective' (LEAD_GENERATION, ECOMMERCE, CONTENT ou OTHER), calculado a partir de sinais reais (se a propriedade teve compras reais no per\\u00edodo = ECOMMERCE; se teve eventos classificados como lead pelo usu\\u00e1rio = LEAD_GENERATION; caso contr\\u00e1rio CONTENT). Use isso pra decidir o que importa:\\n- LEAD_GENERATION: julgar por leads, taxa sess\\u00e3o\\u2192lead, origem/campanha/landing page que geram lead. N\\u00e3o julgue por tempo de engajamento isoladamente.\\n- ECOMMERCE: julgar por receita, compras, ticket m\\u00e9dio, taxa de compra, e a maior perda no funil View Item \\u2192 Add To Cart \\u2192 Checkout \\u2192 Purchase (o campo 'ecommerce' do payload j\\u00e1 traz os totais dessas etapas \\u2014 identifique onde a queda percentual \\u00e9 maior).\\n- CONTENT: julgar por usu\\u00e1rios, sess\\u00f5es engajadas, taxa de engajamento, tempo, eventos.\\n- Nunca considere uma propriedade ruim s\\u00f3 por n\\u00e3o ter vendas, se o objetivo real dela n\\u00e3o \\u00e9 venda.\\n\\nPRINC\\u00cdPIO DE CAUSA (nunca pare no sintoma): se leads/compras ca\\u00edram, investigue primeiro se sess\\u00f5es ca\\u00edram junto. Se sess\\u00f5es subiram mas convers\\u00e3o caiu, o problema \\u00e9 convers\\u00e3o p\\u00f3s-clique, n\\u00e3o aquisi\\u00e7\\u00e3o \\u2014 diga isso explicitamente. Se sess\\u00f5es e visualiza\\u00e7\\u00f5es de p\\u00e1gina ficaram est\\u00e1veis mas um evento principal despencou, suspeite de problema de rastreamento antes de concluir queda real (n\\u00e3o afirme como certeza, diga que vale verificar).\\n\\nNunca confunda 'aquisi\\u00e7\\u00e3o da sess\\u00e3o' (o que trouxe esta sess\\u00e3o) com 'primeira aquisi\\u00e7\\u00e3o do usu\\u00e1rio' (como ele conheceu a empresa) \\u2014 s\\u00e3o coisas diferentes, n\\u00e3o misture.\\n\\nCite sempre nomes reais (canal, campanha, p\\u00e1gina, cidade, produto) e n\\u00fameros reais do payload. Nunca invente dado fora do payload. Se uma se\\u00e7\\u00e3o n\\u00e3o tiver nada relevante, retorne array vazio nela.\\n\\nResponda em portugu\\u00eas, em JSON v\\u00e1lido, EXATAMENTE neste formato:\\n{\\\"summary\\\": string, \\\"melhores_resultados\\\": [string, ...], \\\"pontos_atencao\\\": [string, ...], \\\"oportunidades\\\": [string, ...], \\\"prioridades\\\": [string, ...]}\\n\\n- summary = RESUMO EXECUTIVO: 4-8 frases, citando n\\u00fameros e nomes reais.\\n- melhores_resultados: at\\u00e9 4 itens do que performou bem, com o n\\u00famero que prova.\\n- pontos_atencao: at\\u00e9 5 itens de problemas reais com evid\\u00eancia (nunca gen\\u00e9rico).\\n- oportunidades: at\\u00e9 4 itens de ganho potencial ainda n\\u00e3o capturado, com evid\\u00eancia.\\n- prioridades: no m\\u00e1ximo 5 a\\u00e7\\u00f5es ordenadas da mais urgente pra mais oportunidade, cada uma citando a evid\\u00eancia (nunca diga apenas 'otimize seu site').\" }, { \"role\": \"user\", \"content\": JSON.stringify($json.payload) } ] } }}",
+    "options": {
+     "response": {
+      "response": {
+       "neverError": true,
+       "fullResponse": true
+      }
+     }
+    },
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "Authorization",
+       "value": "Bearer ***REMOVIDO***"
+      }
+     ]
+    }
+   },
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    880,
+    -60
+   ],
+   "id": "062e5952-60e1-491b-b8df-59099b0349c0",
+   "name": "Call Gateway (Claude)",
+   "onError": "continueRegularOutput"
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "strict"
+     },
+     "conditions": [
+      {
+       "id": "gw-ok",
+       "leftValue": "={{ $json.statusCode }}",
+       "rightValue": 200,
+       "operator": {
+        "type": "number",
+        "operation": "equals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "id": "b9725de2-55c5-4f92-856c-d52c077a5e04",
+   "name": "Gateway OK?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    900,
+    -60
+   ]
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "return $input.all().map((item) => ({ json: item.json.body }));"
+   },
+   "id": "e9242690-cb25-4eaf-80ed-765f5ec48128",
+   "name": "Unwrap Gateway Body",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    920,
+    -60
+   ]
+  }
+ ],
+ "connections": {
+  "Manual Trigger": {
+   "main": [
+    [
+     {
+      "node": "Get Active Properties",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Daily Schedule": {
+   "main": [
+    [
+     {
+      "node": "Get Active Properties",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Active Properties": {
+   "main": [
+    [
+     {
+      "node": "Get Report Block",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Get Report Block": {
+   "main": [
+    [
+     {
+      "node": "Build Prompt Payload",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build Prompt Payload": {
+   "main": [
+    [
+     {
+      "node": "Call Gateway (Claude)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call OpenAI": {
+   "main": [
+    [
+     {
+      "node": "Parse AI Response",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "OpenAI Usage Calc",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Parse AI Response": {
+   "main": [
+    [
+     {
+      "node": "Insert GA4 AI Recommendation",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "OpenAI Usage Calc": {
+   "main": [
+    [
+     {
+      "node": "OpenAI Usage Save",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Call Gateway (Claude)": {
+   "main": [
+    [
+     {
+      "node": "Gateway OK?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Gateway OK?": {
+   "main": [
+    [
+     {
+      "node": "Unwrap Gateway Body",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Call OpenAI",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Unwrap Gateway Body": {
+   "main": [
+    [
+     {
+      "node": "Parse AI Response",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "OpenAI Usage Calc",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1"
+ }
+}
